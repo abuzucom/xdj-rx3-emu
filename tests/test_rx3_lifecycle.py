@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.rx3_linux_support import linux_python
+
 
 class LifecycleTest(unittest.TestCase):
     def test_guard_reports_matching_bridge_pid(self):
@@ -32,6 +34,9 @@ class LifecycleTest(unittest.TestCase):
     def test_pipe_close_cleans_owned_child(self):
         script = Path(__file__).resolve().parents[1] / "wsl" / "rx3_session.py"
         if os.name == "nt":
+            # RX3 sessions run on Linux. Hosted Windows runners have no WSL distribution.
+            if linux_python() is None:
+                self.skipTest("this Windows host has no WSL distribution with Python")
             translated = subprocess.run(
                 ["wsl", "wslpath", "-a", script.as_posix()],
                 capture_output=True,

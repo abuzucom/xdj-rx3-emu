@@ -1,13 +1,13 @@
 """Cover cleanup of every process that a supervised session starts."""
 
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from tests.rx3_linux_support import linux_python
 from wsl.rx3_session import find_session_groups
 
 WSL_DIR = Path(__file__).resolve().parents[1] / "wsl"
@@ -55,16 +55,6 @@ print("".join(output))
 """
 
 
-def _linux_python() -> list[str] | None:
-    """Return a command for Python on Linux, or None without a Linux system."""
-    if sys.platform.startswith("linux"):
-        return [sys.executable]
-    if os.name != "nt" or shutil.which("wsl") is None:
-        return None
-    probe = subprocess.run(["wsl", "python3", "-c", "pass"], capture_output=True, check=False)
-    return ["wsl", "python3"] if probe.returncode == 0 else None
-
-
 def _run_session(python: list[str], command: str) -> str:
     """Run one shell session, close its console pipe, and return its output."""
     session = str(WSL_DIR)
@@ -107,7 +97,7 @@ class SessionCleanupTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.python = _linux_python()
+        cls.python = linux_python()
         if cls.python is None:
             raise unittest.SkipTest("RX3 sessions run only on Linux, and this host has none")
 
