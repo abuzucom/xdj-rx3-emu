@@ -53,6 +53,8 @@ def stop_children(children: list[subprocess.Popen]) -> None:
     A command such as timeout moves the player into a process group of its own.
     The session ID still identifies that player after the shell exits.
     """
+    if not children:
+        return
     _signal_sessions(children, signal.SIGTERM)
     deadline = time.monotonic() + STOP_SECONDS
     while time.monotonic() < deadline and any(
