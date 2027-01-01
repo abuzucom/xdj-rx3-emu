@@ -16,6 +16,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Review pull requests with `abuzucom/agents-personas` v1.19.1. The foucault,
   euler, and freeman reviews run on every pull request. The adorno, generay,
   and havel reviews run on a label.
+- Skip the new `abuzucom/agents` scripts in Ruff. Install the viewer
+  packages in the test jobs of `sync-check.yml` again.
 
 ## [0.9.0] (2026-10-08)
 

@@ -25,6 +25,7 @@ its copies, `scripts/`, `hooks/`, `skills/`, `tests/`, `broker/`,
 
 ## Current drift
 
+- `sync-check.yml` installs `requirements-viewer.txt` in the test jobs.
 - `Makefile`, `sync-check.yml`, and `scripts/check_agent_prose_gate.py` name
   the prose files of this repository.
 - `.gitattributes`, `.claudeignore`, `.editorconfig`, and `.gitignore` hold
