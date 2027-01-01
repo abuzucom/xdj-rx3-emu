@@ -22,3 +22,8 @@ __pycache__/
 .venv/
 venv/
 .gate-staging/
+
+# Local zones of the agents gate set. They never belong in commits.
+.comment-drafts/
+.scratch/
+.worktrees/

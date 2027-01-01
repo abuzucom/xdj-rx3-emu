@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Enforce a configured, allowed git identity on commits.
 
-A portable, path-generic checker: copy this file into any repo and use it
+A portable checker for any path: copy this file into any repo and use it
 as a pre-commit hook, a `pull_request` CI step, or a Claude Code hook
 through hooks/enforce_git_identity.py. Three modes:
 
@@ -15,12 +15,12 @@ its automatic-identity warning, and commits anyway. This mode fails first,
 before the guess reaches a commit object.
 
 Limitation: the commit modes cannot recover that signal, because a commit
-object records no mark saying its author field was built rather than
+object records no mark saying its author field was built and not
 configured. They apply the allowlist only.
 
-The default allowlist accepts GitHub noreply addresses, which link a commit
+The default allowlist accepts GitHub noreply addresses. They link a commit
 to its account and publish no private address. The committer may also be
-`noreply@github.com`, which is what GitHub itself sets on squash merges.
+`noreply@github.com`. GitHub itself sets that address on squash merges.
 Override with --allow for a repo that commits under another convention.
 
 Blocking: exits 1 on any violation, 2 on a usage error.
@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 try:
@@ -84,6 +85,11 @@ COMMITTER_EMAIL_SOURCES = (
 
 HISTORY_CANDIDATE_LIMIT = 5
 HISTORY_COMMIT_LIMIT = 50
+SHORT_SHA_LENGTH = 12
+IDENTITY_FIELD_COUNT = 3
+CANDIDATE_FIELD_COUNT = 4
+# Git writes an escaped character as a backslash pair between two quotes.
+QUOTE_ESCAPE_LENGTH = 2
 GIT_CONTEXT_VARIABLES = frozenset((
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
     "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
@@ -108,6 +114,16 @@ STANDALONE_CHILD_ENVIRONMENT = frozenset((
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "http_proxy", "https_proxy", "all_proxy", "no_proxy",
 ))
+# A standalone copy cannot import trusted_git. Keep these equal to
+# trusted_git.PROXY_VARIABLES, MANAGED_PROXY_HOSTS, and MANAGED_PROXY_PORT.
+# Managed sandboxes point proxies at this closed loopback port.
+STANDALONE_PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                              "http_proxy", "https_proxy", "all_proxy")
+STANDALONE_PROXY_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+STANDALONE_PROXY_PORT = 9
+# Identity checks run local config and log reads. The bound stops a hung Git
+# from stalling a hook or a CI job.
+GIT_TIMEOUT_SECONDS = 120
 CONFIG_PARAMETERS_ERROR = (
     "GIT_CONFIG_PARAMETERS is malformed. Rerun the command without -c identity overrides."
 )
@@ -140,24 +156,27 @@ def _standalone_resolve_git(repo) -> str:
         if not directory.is_absolute():
             continue
         for name in names:
-            candidate = directory / name
-            try:
-                Path(os.path.abspath(candidate)).relative_to(repository)
-                continue
-            except ValueError:
-                pass
-            try:
-                if candidate.is_symlink() or not candidate.is_file():
-                    continue
-                executable = candidate.resolve(strict=True)
-                executable.relative_to(repository)
-                continue
-            except ValueError:
-                if os.name == "nt" or os.access(executable, os.X_OK):
-                    return str(executable)
-            except OSError:
-                continue
+            executable = _standalone_trusted_candidate(directory / name, repository)
+            if executable:
+                return executable
     raise FileNotFoundError("trusted Git executable was not found on PATH")
+
+
+def _standalone_trusted_candidate(candidate: Path, repository: Path) -> str:
+    """Return the resolved candidate when it is a trusted executable, else ""."""
+    if Path(os.path.abspath(candidate)).is_relative_to(repository):
+        return ""
+    try:
+        if candidate.is_symlink() or not candidate.is_file():
+            return ""
+        executable = candidate.resolve(strict=True)
+    except OSError:
+        return ""
+    if executable.is_relative_to(repository):
+        return ""
+    if os.name == "nt" or os.access(executable, os.X_OK):
+        return str(executable)
+    return ""
 
 
 def _standalone_safe_directory(repository: Path, executable: Path) -> str:
@@ -204,17 +223,59 @@ def _standalone_child_environment() -> dict:
             if name in STANDALONE_CHILD_ENVIRONMENT}
 
 
+def _standalone_is_proxy_placeholder(value: str) -> bool:
+    """Return whether a proxy value is the managed loopback placeholder."""
+    candidate = value.strip()
+    try:
+        parsed = urllib.parse.urlsplit(candidate if "://" in candidate else "//" + candidate)
+        port = parsed.port
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    return bool(hostname and hostname.casefold() in STANDALONE_PROXY_HOSTS
+                and port == STANDALONE_PROXY_PORT)
+
+
+def _standalone_strip_proxy_placeholders(environment: dict) -> None:
+    """Remove managed proxy placeholders, as trusted_git.sanitize_managed_proxy does."""
+    for variable in STANDALONE_PROXY_VARIABLES:
+        value = environment.get(variable)
+        if value and _standalone_is_proxy_placeholder(value):
+            environment.pop(variable, None)
+
+
+def _standalone_context_environment(git_context: dict) -> dict:
+    """Return the accepted context subset, as trusted_git._context_environment does.
+
+    Location values must be non-empty strings without NUL. Identity pairs with
+    a NUL value are dropped, and the rest are renumbered.
+    """
+    context = _git_context(git_context)
+    environment = {
+        name: value for name, value in context.items()
+        if name in GIT_CONTEXT_VARIABLES and isinstance(value, str) and value
+        and "\0" not in value
+    }
+    pairs = [(key, value) for key, value in _count_pairs(context) if "\0" not in value]
+    if pairs:
+        environment["GIT_CONFIG_COUNT"] = str(len(pairs))
+    for index, (key, value) in enumerate(pairs):
+        environment[f"GIT_CONFIG_KEY_{index}"] = key
+        environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    return environment
+
+
 def _standalone_run_git(repo, arguments: list[str], *, check=False, runner=None,
-                        git_context=None):
+                        git_context=None, timeout=None):
     """Run trusted Git for a standalone copy of this checker.
 
-    The child receives allowlisted variables plus the location and identity
-    values of `git_context`.
+    The child receives allowlisted variables plus the validated location and
+    identity values of `git_context`.
     """
     repository = Path(repo).resolve()
     executable = Path(_standalone_resolve_git(repository))
     environment = _standalone_child_environment()
-    environment.update(_git_context(git_context or {}))
+    environment.update(_standalone_context_environment(git_context or {}))
     environment.update({"GIT_PAGER": "", "PAGER": "", "GIT_TERMINAL_PROMPT": "0"})
     environment.update(
         {
@@ -226,6 +287,7 @@ def _standalone_run_git(repo, arguments: list[str], *, check=False, runner=None,
             "PATH": _standalone_safe_path(repository),
         }
     )
+    _standalone_strip_proxy_placeholders(environment)
     if os.name == "nt":
         environment["NoDefaultCurrentDirectoryInExePath"] = "1"
     command = [
@@ -258,6 +320,7 @@ def _standalone_run_git(repo, arguments: list[str], *, check=False, runner=None,
         encoding="utf-8",
         errors="replace",
         check=check,
+        timeout=timeout,
     )
 
 
@@ -282,10 +345,10 @@ def _read_quoted(text: str, index: int) -> tuple:
             raise ValueError(CONFIG_PARAMETERS_ERROR)
         parts.append(text[index:end])
         index = end + 1
-        if not (text.startswith(("\\'", "\\!"), index) and text.startswith("'", index + 2)):
+        if not (text.startswith(("\\'", "\\!"), index) and text.startswith("'", index + QUOTE_ESCAPE_LENGTH)):
             return "".join(parts), index
         parts.append(text[index + 1])
-        index += 3
+        index += QUOTE_ESCAPE_LENGTH + 1
 
 
 def _parse_config_parameters(text: str) -> list:
@@ -364,7 +427,8 @@ def _git_context(source=None) -> dict:
 
 
 def _git(repo, arguments: list[str], **options):
-    """Run Git with the inspected command's context."""
+    """Run Git with the inspected command's context and a bounded wait."""
+    options.setdefault("timeout", GIT_TIMEOUT_SECONDS)
     return run_git(repo, arguments, git_context=_git_context(), **options)
 
 
@@ -424,12 +488,12 @@ def log_identities(revisions: list, repo=None) -> list:
         if not line:
             continue
         fields = line.split("\x00")
-        if len(fields) != 3 or not re.fullmatch(r"[0-9a-fA-F]{40,64}", fields[0]):
+        if len(fields) != IDENTITY_FIELD_COUNT or not re.fullmatch(r"[0-9a-fA-F]{40,64}", fields[0]):
             raise ValueError("git log returned malformed identity metadata")
         sha, author_email, committer_email = fields
         identities.append(
             {
-                "label": sha[:12],
+                "label": sha[:SHORT_SHA_LENGTH],
                 "author_email": author_email,
                 "committer_email": committer_email,
                 "unset_name": False,
@@ -501,9 +565,10 @@ def history_identity_candidates(repo=None) -> list:
     seen = set()
     for line in result.stdout.splitlines():
         fields = line.split("\x00")
-        if len(fields) != 4:
+        if len(fields) != CANDIDATE_FIELD_COUNT:
             raise ValueError("git log returned malformed identity candidates")
-        for name, email in ((fields[0], fields[1]), (fields[2], fields[3])):
+        author_name, author_email, committer_name, committer_email = fields
+        for name, email in ((author_name, author_email), (committer_name, committer_email)):
             candidate = (name.strip(), email.strip())
             if not candidate[0] or not NUMBERED_NOREPLY.fullmatch(candidate[1]):
                 continue
@@ -518,7 +583,7 @@ def history_identity_candidates(repo=None) -> list:
 
 def _allowed(email: str, pattern: re.Pattern) -> bool:
     """Return True when `email` matches the allowlist pattern."""
-    return bool(pattern.match(email.strip()))
+    return bool(pattern.fullmatch(email.strip()))
 
 
 def find_violations(identities: list, pattern: re.Pattern = NOREPLY) -> list:
@@ -574,6 +639,7 @@ def gh_advisory(email: str, repo=None) -> str:
 def bootstrap_identity_advisory(repo=None) -> str:
     """Return one confirmation-first identity proposal or history fallback."""
     repository = repo or os.getcwd()
+    lookup_failure = ""
     if authenticated_account is not None:
         try:
             account = authenticated_account(repository)
@@ -583,8 +649,14 @@ def bootstrap_identity_advisory(repo=None) -> str:
                 "identity candidate from authenticated gh for explicit confirmation: "
                 f"repository-local name '{candidate[0]}', email '{candidate[1]}'"
             )
-        except (OSError, subprocess.TimeoutExpired, ValueError):
-            pass
+        except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+            # Name only the type: the message can carry account or token text.
+            lookup_failure = f"authenticated lookup failed ({type(error).__name__}); "
+    return lookup_failure + _history_identity_advisory(repository)
+
+
+def _history_identity_advisory(repository) -> str:
+    """Return the untrusted history fallback for the identity advisory."""
     candidates = history_identity_candidates(repository)
     if not candidates:
         return ("identity candidate unavailable; derive name and email from an "
@@ -660,12 +732,22 @@ def main() -> int:
         parser.error("--strict cannot validate a commit range")
     if args.strict and args.allow:
         parser.error("--strict cannot be combined with --allow")
-    pattern = re.compile(args.allow) if args.allow else NOREPLY
+    pattern = NOREPLY
+    if args.allow:
+        try:
+            pattern = re.compile(args.allow)
+        except re.error as error:
+            parser.error(f"--allow is not a valid regular expression ({error})")
 
     try:
         identities = select_identities(args)
         if args.advise:
             _print_advisories(identities, args.repo)
+    except subprocess.TimeoutExpired as error:
+        command = " ".join(str(part) for part in error.cmd) if isinstance(error.cmd, (list, tuple)) else str(error.cmd)
+        print(f"error: git timed out after {error.timeout} seconds: {command}. "
+              "Re-run once Git responds.", file=sys.stderr)
+        return 1
     except (subprocess.CalledProcessError, UnicodeError, ValueError) as error:
         print(f"error: git log failed: {error}", file=sys.stderr)
         return 1

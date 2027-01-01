@@ -25,17 +25,17 @@ class LeftPlayTest(unittest.TestCase):
         self.backend = object.__new__(MidiBackend)
         self.backend.profile = load_profile("dj2go2-touch.json")
 
-    def test_captured_press_and_release_reach_deck_one(self) -> None:
+    def test_press_and_release_reach_deck(self) -> None:
         for kind, velocity, operation in (("note_on", 127, 0), ("note_off", 0, 2), ("note_on", 0, 2)):
             event = self.backend._map_message(CapturedMessage(kind, 0, 0, velocity))
             self.assertIsNotNone(event)
             self.assertEqual(serialize_event(event), struct.pack("<iiiif", 0x4101, operation, 1, 0, 0.0))
 
-    def test_other_channels_and_buttons_do_not_trigger_play(self) -> None:
+    def test_other_inputs_do_not_play(self) -> None:
         for channel, note in ((1, 0), (4, 0), (15, 0), (0, 1), (0, 2)):
             self.assertIsNone(self.backend._map_message(CapturedMessage("note_on", channel, note, 127)))
 
-    def test_legacy_mapping_still_accepts_any_input_channel(self) -> None:
+    def test_legacy_mapping_accepts_any_channel(self) -> None:
         for channel in (0, 1, 15):
             event = DEFAULT_PROFILE.map_note(36, channel, 127)
             self.assertEqual(event.key, ControlKey.PLAY)

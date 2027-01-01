@@ -42,7 +42,7 @@ class MidiBackendTest(unittest.TestCase):
         module.open_input = open_input
         return module
 
-    def test_note_on_maps_to_button_press(self) -> None:
+    def test_note_on_presses_button(self) -> None:
         fake = self._fake_mido([_FakeMessage(type="note_on", note=36, velocity=127, channel=0)])
         with patch("controllers.backends.midi._MIDI", fake):
             backend = MidiBackend(DEFAULT_PROFILE)
@@ -52,7 +52,7 @@ class MidiBackendTest(unittest.TestCase):
         self.assertEqual(event.key, ControlKey.PLAY.value)
         self.assertEqual(event.op, ButtonOp.PRESS)
 
-    def test_note_off_maps_to_button_release(self) -> None:
+    def test_note_off_releases_button(self) -> None:
         fake = self._fake_mido([_FakeMessage(type="note_off", note=36, velocity=0, channel=0)])
         with patch("controllers.backends.midi._MIDI", fake):
             backend = MidiBackend(DEFAULT_PROFILE)

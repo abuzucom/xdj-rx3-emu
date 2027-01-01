@@ -16,6 +16,10 @@ scripts/check_banned_agents.py::_extract_pr_disclosures for a disclosure
 in the pull request description alone. A pull request with no disclosure
 anywhere costs nothing extra here: no file is read and no analyzer runs.
 
+Humans publish releases manually. The gate therefore also blocks release
+words outside Markdown code in agent-labeled commit messages and in the
+title and body of an agent-disclosed pull request.
+
 Known limitation: an agent that never discloses itself is invisible to
 this signal, the same documented gap in check_banned_agents.py ("a banned
 agent committing under a human's own git identity... is invisible to this
@@ -26,6 +30,7 @@ valid fix; see docs/agent-policy/enforcement.md. Fix the flagged prose.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -37,7 +42,9 @@ try:
     from scripts.check_english_only import find_violations as find_english_violations
     from scripts.check_pull_request_message import _load_event
     from scripts.check_us_spelling import find_violations as find_spelling_violations
-    from scripts.prose_policy import find_violations as find_prose_violations, load_denylist
+    from scripts.prose_policy import (
+        find_violations as find_prose_violations, load_denylist, mask_markdown_code,
+    )
 except ModuleNotFoundError:
     from check_banned_agents import _extract_pr_disclosures, load_commits
     from check_commit_attribution import has_agent_label
@@ -45,24 +52,26 @@ except ModuleNotFoundError:
     from check_english_only import find_violations as find_english_violations
     from check_pull_request_message import _load_event
     from check_us_spelling import find_violations as find_spelling_violations
-    from prose_policy import find_violations as find_prose_violations, load_denylist
+    from prose_policy import (
+        find_violations as find_prose_violations, load_denylist, mask_markdown_code,
+    )
 
 # Must track the file list .github/workflows/sync-check.yml passes to
 # check_us_spelling.py, check_english_only.py, and check_hedging.py.
 TARGET_FILES = (
     "AGENTS.md",
-    "README.md",
-    "CHANGELOG.md",
-    "docs/development.md",
+    "docs/template-drift.md",
     "docs/project-orientation.md",
     "docs/pr-security-review.md",
+    "docs/development.md",
     "docs/pr-quality-review.md",
-    "docs/template-drift.md",
     "plan/HANDOFF.md.example",
     "SECURITY.md",
     "CONTRIBUTING.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
     ".github/ISSUE_TEMPLATE.md",
+    "SECURITY.md.example",
+    "CONTRIBUTING.md.example",
 )
 
 DEPENDABOT_LOGIN = "dependabot[bot]"
@@ -71,6 +80,60 @@ ANTI_BYPASS_NOTICE = (
     "fix the prose above; do not remove or edit the Assisted-by/"
     "Co-authored-by trailer to evade this check"
 )
+
+# A pull request body has no trailer paragraph. The prose analyzers read a
+# required disclosure line as a sentence. "Assisted-by: Claude Opus 5.5"
+# matches the colon clause pattern because "Opus" ends in "s". Only the
+# disclosure key and its colon are blanked. The value stays in place, so the
+# analyzers still check every word after the key.
+BOLD_MARKER = "*"
+
+# Humans publish releases manually. AGENTS.md forbids agent prose that calls a
+# version bump a release without active-human consent. Code spans stay exempt.
+# File names and commands such as `scripts/release.py` and `gh release` need
+# the word.
+RELEASE_WORD_PATTERN = re.compile(r"(?<![A-Za-z])releas(?:e|es|ed|ing)(?![A-Za-z])", re.IGNORECASE)
+RELEASE_FINDING_DETAIL = (
+    "release wording (call a version bump a version bump; "
+    "humans publish releases)"
+)
+
+
+def _mask_disclosure_key(line: str) -> str:
+    """Replace a disclosure key prefix with spaces and keep the value."""
+    if not _extract_pr_disclosures(line):
+        return line
+    value = line[line.index(":") + 1:].lstrip(BOLD_MARKER)
+    return " " * (len(line) - len(value)) + value
+
+
+def mask_disclosure_lines(body: str) -> str:
+    """Blank each disclosure key and keep every value, line, and column.
+
+    Spaces keep the line and column numbers in every finding accurate.
+    """
+    return "\n".join(_mask_disclosure_key(line) for line in body.split("\n"))
+
+
+def find_release_wording(text: str, location: str) -> list[str]:
+    """Return one finding per release word outside Markdown code."""
+    prose = mask_markdown_code(text)
+    findings = []
+    for match in RELEASE_WORD_PATTERN.finditer(prose):
+        line = prose.count("\n", 0, match.start()) + 1
+        column = match.start() - prose.rfind("\n", 0, match.start())
+        findings.append(f"warning: {location}:{line}:{column}: {RELEASE_FINDING_DETAIL}")
+    return findings
+
+
+def find_commit_release_findings(commits: list[dict]) -> list[str]:
+    """Return release wording findings for every agent-labeled commit message."""
+    findings = []
+    for commit in commits:
+        message = commit.get("body", "")
+        if has_agent_label(message):
+            findings.extend(find_release_wording(message, f"commit {commit.get('sha', '')}"))
+    return findings
 
 
 def is_agent_attributed(commits: list[dict], pr_body: str) -> bool:
@@ -101,7 +164,11 @@ def find_pr_findings(title: str, body: str, author: str, entries: list) -> list[
     findings.extend(
         find_prose_violations(mask_type_prefix(title), "pull_request.title", entries=entries)
     )
-    findings.extend(find_prose_violations(body, "pull_request.body", entries=entries))
+    findings.extend(find_prose_violations(
+        mask_disclosure_lines(body), "pull_request.body", entries=entries,
+    ))
+    findings.extend(find_release_wording(mask_type_prefix(title), "pull_request.title"))
+    findings.extend(find_release_wording(mask_disclosure_lines(body), "pull_request.body"))
     return findings
 
 
@@ -117,6 +184,7 @@ def check(base: str, head: str, repo: str, event_path: str) -> int:
     entries = load_denylist()
     findings = find_doc_findings(repo, entries)
     findings.extend(find_pr_findings(title, body, author, entries))
+    findings.extend(find_commit_release_findings(commits))
 
     for message in findings:
         print(message)

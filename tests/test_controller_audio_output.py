@@ -31,7 +31,7 @@ class AudioPcmBufferTest(unittest.TestCase):
     ) -> bytes:
         return struct.pack("<IB", sample_rate, channels) + samples
 
-    def test_reads_pcm_from_a_valid_bridge_audio_frame(self) -> None:
+    def test_reads_pcm_from_valid_frame(self) -> None:
         pcm = bytes(range(16))
         audio = AudioPcmBuffer(maximum_buffer_bytes=32)
 
@@ -40,7 +40,7 @@ class AudioPcmBufferTest(unittest.TestCase):
         self.assertEqual(dropped, 0)
         self.assertEqual(audio.read_chunk(len(pcm), timeout=0), pcm)
 
-    def test_drops_oldest_samples_when_the_buffer_reaches_its_limit(self) -> None:
+    def test_full_buffer_drops_oldest_samples(self) -> None:
         audio = AudioPcmBuffer(maximum_buffer_bytes=8)
         audio.submit_frame(self.make_payload(bytes(range(8))))
 
@@ -49,7 +49,7 @@ class AudioPcmBufferTest(unittest.TestCase):
         self.assertEqual(dropped, 8)
         self.assertEqual(audio.read_chunk(8, timeout=0), bytes(range(8, 16)))
 
-    def test_rejects_audio_with_unsupported_format_or_partial_sample_frames(self) -> None:
+    def test_rejects_unsupported_or_partial_audio(self) -> None:
         audio = AudioPcmBuffer(maximum_buffer_bytes=32)
 
         with self.assertRaisesRegex(ValueError, "sample rate"):
@@ -59,13 +59,13 @@ class AudioPcmBufferTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "frame-aligned"):
             audio.submit_frame(self.make_payload(bytes(6)))
 
-    def test_wave_output_structures_match_the_windows_abi_sizes(self) -> None:
+    def test_wave_structures_match_windows_abi(self) -> None:
         pointer_size = ctypes.sizeof(ctypes.c_void_p)
 
         self.assertEqual(ctypes.sizeof(_WaveFormatEx), 18)
         self.assertEqual(ctypes.sizeof(_WaveHeader), 32 if pointer_size == 4 else 48)
 
-    def test_bridge_routes_a_split_audio_frame_to_the_playback_buffer(self) -> None:
+    def test_split_frame_reaches_playback_buffer(self) -> None:
         pcm = bytes(range(16))
         audio = AudioPcmBuffer(maximum_buffer_bytes=32)
         client = BridgeClient(

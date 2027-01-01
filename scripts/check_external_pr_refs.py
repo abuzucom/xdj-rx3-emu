@@ -10,20 +10,25 @@ from pathlib import Path
 
 try:
     from scripts import check_commit_message, read_git_state
+    from scripts._pr_event import (
+        DEPENDABOT_LOGIN, MAX_BODY_LENGTH, MAX_EVENT_BYTES, MAX_TITLE_LENGTH,
+        load_event_payload, pull_request_data, pull_request_prose, repository_owner_login)
     from scripts.prose_policy import mask_markdown_code
 except ImportError:
     import check_commit_message
     import read_git_state
+    from _pr_event import (
+        DEPENDABOT_LOGIN, MAX_BODY_LENGTH, MAX_EVENT_BYTES, MAX_TITLE_LENGTH,
+        load_event_payload, pull_request_data, pull_request_prose, repository_owner_login)
     from prose_policy import mask_markdown_code
 
-MAX_EVENT_BYTES = 1024 * 1024
-MAX_TITLE_LENGTH = 4096
-MAX_BODY_LENGTH = 1024 * 1024
-DEPENDABOT_LOGIN = "dependabot[bot]"
 SHORT_SHA_LENGTH = 12
+MAX_SANITIZED_LENGTH = 120
+OWNER_REPOSITORY_SEGMENT_COUNT = 2
+GITHUB_DOMAINS = frozenset({"github.com", "githubusercontent.com"})
 
 # A remote URL splits into host and path. The host is validated in code
-# rather than in the pattern, which keeps the pattern free of the nested
+# instead of in the pattern. That keeps the pattern free of the nested
 # quantifier a subdomain alternation would need.
 REMOTE_PARTS = re.compile(
     r"^(?:[A-Za-z][\w+.-]*://)?(?:[^/@]*@)?([^/:]+)(?::\d+)?[:/](.+)$"
@@ -32,10 +37,15 @@ REMOTE_PARTS = re.compile(
 # GitHub posts a cross-reference event on the target of an autolinked
 # reference. A code span suppresses the autolink, so masked text never
 # reaches these patterns. Both patterns stay linear and avoid nested
-# quantifiers.
+# quantifiers. A commit reference spans an abbreviated ID through a full
+# SHA-256 ID of 64 hexadecimal characters.
+MIN_COMMIT_REFERENCE_LENGTH = 7
+MAX_COMMIT_REFERENCE_LENGTH = 64
 SHORT_REFERENCE = re.compile(
     r"(?<![\w./-])([A-Za-z0-9][\w.-]*)/([\w.-]+?)"
-    r"(?:#\d+(?![\w-])|@[0-9a-fA-F]{7,40}(?![0-9A-Za-z-]))"
+    r"(?:#\d+(?![\w-])|@[0-9a-fA-F]"
+    rf"{{{MIN_COMMIT_REFERENCE_LENGTH},{MAX_COMMIT_REFERENCE_LENGTH}}}"
+    r"(?![0-9A-Za-z-]))"
 )
 RESOURCE_URL = re.compile(
     r"https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)"
@@ -46,40 +56,17 @@ RESOURCE_URL = re.compile(
 
 def _load_event(path: Path) -> tuple[str, str, str, str]:
     """Load bounded pull request prose, author, and repository owner."""
-    if path.stat().st_size > MAX_EVENT_BYTES:
-        raise ValueError("event payload exceeds the size limit")
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ValueError("event payload must contain an object")
-    pull_request = payload.get("pull_request")
-    if not isinstance(pull_request, dict):
-        raise ValueError("event payload lacks pull request data")
-    repository = payload.get("repository")
-    if not isinstance(repository, dict):
-        raise ValueError("event payload lacks repository data")
-    owner = repository.get("owner")
-    if not isinstance(owner, dict) or not isinstance(owner.get("login"), str):
-        raise ValueError("event payload lacks a repository owner login")
-    title = pull_request.get("title")
-    body = pull_request.get("body")
-    author = pull_request.get("user")
-    if not isinstance(title, str):
-        raise ValueError("pull request title must contain text")
-    if body is None:
-        body = ""
-    if not isinstance(body, str):
-        raise ValueError("pull request body must contain text or null")
-    if not isinstance(author, dict) or not isinstance(author.get("login"), str):
-        raise ValueError("pull request author must contain a login")
-    if len(title) > MAX_TITLE_LENGTH or len(body) > MAX_BODY_LENGTH:
-        raise ValueError("pull request prose exceeds the size limit")
-    return title, body, author["login"], owner["login"]
+    payload = load_event_payload(path)
+    pull_request = pull_request_data(payload)
+    owner = repository_owner_login(payload)
+    title, body, author = pull_request_prose(pull_request)
+    return title, body, author, owner
 
 
 def _sanitize(value: str) -> str:
     """Return untrusted text as one bounded single-line fragment."""
     collapsed = " ".join(value.split())
-    return collapsed[:120]
+    return collapsed[:MAX_SANITIZED_LENGTH]
 
 
 def find_external_references(text: str, owner: str, field: str) -> list[str]:
@@ -99,13 +86,16 @@ def find_external_references(text: str, owner: str, field: str) -> list[str]:
 
 
 def is_github_host(host: str) -> bool:
-    """Return True when `host` is github.com itself or a subdomain of it.
+    """Return True when `host` is a GitHub domain or a subdomain of one.
 
-    A suffix test alone would accept `attacker-github.com`, so the domain
-    boundary is explicit.
+    A port and a trailing dot are stripped first. A suffix test alone would
+    accept `attacker-github.com`, so the domain boundary is explicit. This
+    copies hooks/_gate_core.is_github_hostname. Hooks cannot import scripts,
+    and a parity test pins the two.
     """
-    name = host.lower().partition(":")[0]
-    return name == "github.com" or name.endswith(".github.com")
+    normalized = host.partition(":")[0].rstrip(".").casefold()
+    return any(normalized == domain or normalized.endswith("." + domain)
+               for domain in GITHUB_DOMAINS)
 
 
 def parse_remote_owner(url: str) -> str:
@@ -113,10 +103,11 @@ def parse_remote_owner(url: str) -> str:
     match = REMOTE_PARTS.match(url.strip())
     if not match:
         return ""
-    if not is_github_host(match.group(1)):
+    host, path = match.groups()
+    if not is_github_host(host):
         return ""
-    segments = [segment for segment in match.group(2).split("/") if segment]
-    return segments[0] if len(segments) == 2 else ""
+    segments = [segment for segment in path.split("/") if segment]
+    return segments[0] if len(segments) == OWNER_REPOSITORY_SEGMENT_COUNT else ""
 
 
 def resolve_owner(explicit: str, environment: dict, repo) -> str:

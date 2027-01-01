@@ -22,6 +22,9 @@ ACTIONS_LOGIN = "github-actions[bot]"
 ACTIONS_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 HUMAN_EMAIL = "654939+itsjustatank@users.noreply.github.com"
 INVALID_BRANCH = "invalid branch"
+HUMAN_ACCOUNT_ID = 583231
+MISMATCHED_ACTIONS_ID = 7
+BOT_COMMIT_VIOLATION_COUNT = 2
 
 
 def load_script(name):
@@ -127,7 +130,7 @@ class EventLoaderTest(EventFileTestCase):
             self.bots.load_event_author(self.write_event(payload))
         self.assertNotIn("secret", str(caught.exception))
 
-    def test_lazy_loader_reads_once_and_keeps_error(self):
+    def test_lazy_loader_caches_result(self):
         path = Path(self.temp.name) / "bad.json"
         path.write_text("{", encoding="utf-8")
         events = self.bots.LazyEventAuthor(str(path))
@@ -161,7 +164,7 @@ class BranchExemptionTest(EventFileTestCase):
         self.assertEqual(self.scan(COVERAGE_LOGIN, COVERAGE_BRANCH, path), [])
         self.assertEqual(self.branch_checker.branches, [])
 
-    def test_reregistered_slug_with_other_id_is_rejected(self):
+    def test_reregistered_slug_rejected(self):
         path = self.write_event(event_payload(COVERAGE_LOGIN, 1, COVERAGE_BRANCH))
         violations = self.scan(COVERAGE_LOGIN, COVERAGE_BRANCH, path)
         self.assertIn(INVALID_BRANCH, violations)
@@ -172,7 +175,7 @@ class BranchExemptionTest(EventFileTestCase):
         violations = self.scan(COVERAGE_LOGIN, COVERAGE_BRANCH, path)
         self.assertIn(INVALID_BRANCH, violations)
 
-    def test_coverage_bot_without_event_is_rejected(self):
+    def test_coverage_bot_needs_event(self):
         violations = self.scan(COVERAGE_LOGIN, COVERAGE_BRANCH, "")
         self.assertIn(INVALID_BRANCH, violations)
         self.assertTrue(any("needs the GitHub pull request event" in v for v in violations))
@@ -191,8 +194,8 @@ class BranchExemptionTest(EventFileTestCase):
         violations = self.scan(COVERAGE_LOGIN, "coverage/setup", str(path))
         self.assertEqual(violations, [INVALID_BRANCH])
 
-    def test_human_author_on_bot_branch_is_rejected(self):
-        path = self.write_event(event_payload("octocat", 583231, COVERAGE_BRANCH))
+    def test_human_on_bot_branch_rejected(self):
+        path = self.write_event(event_payload("octocat", HUMAN_ACCOUNT_ID, COVERAGE_BRANCH))
         self.assertEqual(self.scan("octocat", COVERAGE_BRANCH, path), [INVALID_BRANCH])
 
     def test_dependabot_ignores_push_event(self):
@@ -259,13 +262,14 @@ class BotCommitIdentityTest(unittest.TestCase):
         events = self.bots.LazyEventAuthor(event_path)
         return self.bots.bot_commit_violations(identities, author, events)
 
-    def test_human_pull_request_with_dependabot_commit_fails(self):
+    def test_human_pr_dependabot_commit_fails(self):
         found = self.violations("dependabot", "itsjustatank")
-        self.assertEqual(len(found), 2)
+        self.assertEqual(len(found), BOT_COMMIT_VIOLATION_COUNT)
         self.assertIn("pull request author is itsjustatank", found[0])
 
     def test_uppercase_bot_email_cannot_bypass(self):
-        self.assertEqual(len(self.violations("uppercase", "itsjustatank")), 2)
+        found = self.violations("uppercase", "itsjustatank")
+        self.assertEqual(len(found), BOT_COMMIT_VIOLATION_COUNT)
 
     def test_unnumbered_bot_email_fails(self):
         found = self.violations("unnumbered", "dependabot[bot]")
@@ -278,7 +282,7 @@ class BotCommitIdentityTest(unittest.TestCase):
     def test_github_actions_own_commits_pass(self):
         self.assertEqual(self.violations("actions", ACTIONS_LOGIN), [])
 
-    def test_registered_bot_id_mismatch_fails_offline(self):
+    def test_registered_bot_id_mismatch(self):
         found = self.violations("coverage_wrong_id", COVERAGE_LOGIN)
         self.assertTrue(found)
         self.assertIn("account ID", found[0])
@@ -289,8 +293,8 @@ class BotCommitIdentityTest(unittest.TestCase):
     def test_event_id_overrides_registry(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "event.json"
-            path.write_text(json.dumps(event_payload(ACTIONS_LOGIN, 7, "chore/x")),
-                            encoding="utf-8")
+            payload = event_payload(ACTIONS_LOGIN, MISMATCHED_ACTIONS_ID, "chore/x")
+            path.write_text(json.dumps(payload), encoding="utf-8")
             found = self.violations("actions", ACTIONS_LOGIN, str(path))
         self.assertTrue(found)
         self.assertIn("account ID", found[0])
@@ -319,7 +323,7 @@ class BranchNameMainTest(EventFileTestCase):
         self.assertEqual(self.run_main(path)[0], 0)
 
     def test_human_on_bot_branch_fails(self):
-        path = self.write_event(event_payload("octocat", 583231, COVERAGE_BRANCH))
+        path = self.write_event(event_payload("octocat", HUMAN_ACCOUNT_ID, COVERAGE_BRANCH))
         self.assertEqual(self.run_main(path)[0], 1)
 
     def test_wrong_id_fails(self):

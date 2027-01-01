@@ -8,7 +8,7 @@ from controllers.protocol import FrameStreamDecoder, MAX_FRAME_LENGTH
 
 
 class LedReviewBoundsTest(unittest.TestCase):
-    def test_headless_oversized_header_stops_connection_loop(self):
+    def test_oversized_header_stops_connection_loop(self):
         client = BridgeClient(object(), "127.0.0.1", 4480)
         client._running.set()
         decoder = FrameStreamDecoder()
@@ -27,7 +27,7 @@ class LedReviewBoundsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             decoder.feed(struct.pack("<BI", 0x11, MAX_FRAME_LENGTH + 1))
 
-    def test_shared_layout_matches_decoder_and_relay(self):
+    def test_layout_matches_decoder_and_relay(self):
         from controllers import leds
         from wsl import led_relay, rxl_layout
 

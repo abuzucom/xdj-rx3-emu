@@ -35,7 +35,7 @@ class ChangingFile:
 
 
 class LedRelayStabilityTest(unittest.TestCase):
-    def test_changed_file_does_not_send_cached_bytes(self):
+    def test_changed_file_skips_cached_bytes(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "leds"
             path.write_bytes(make_snapshot())

@@ -24,7 +24,7 @@ class ProseTargetsExistTest(unittest.TestCase):
         missing = [name for name in gate.TARGET_FILES if not (ROOT / name).is_file()]
         self.assertEqual(missing, [])
 
-    def test_template_drift_record_is_a_target(self):
+    def test_template_drift_record_is_target(self):
         gate = load_gate()
         self.assertIn("docs/template-drift.md", gate.TARGET_FILES)
 

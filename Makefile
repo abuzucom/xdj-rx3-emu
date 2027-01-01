@@ -4,14 +4,21 @@
 #   make test PYTHON=py
 PYTHON ?= python3
 
-# README.md carries upstream prose in the original author's voice, so the
-# hedging check skips it.
-PROSE_FILES = AGENTS.md CHANGELOG.md docs/development.md \
-	docs/project-orientation.md docs/template-drift.md \
-	docs/pr-security-review.md docs/pr-quality-review.md \
-	plan/HANDOFF.md.example SECURITY.md CONTRIBUTING.md \
-	.github/PULL_REQUEST_TEMPLATE.md .github/ISSUE_TEMPLATE.md
-SPELLING_FILES = README.md $(PROSE_FILES)
+PROSE_FILES = AGENTS.md \
+	README.md \
+	CHANGELOG.md \
+	docs/template-drift.md \
+	docs/project-orientation.md \
+	docs/pr-security-review.md \
+	docs/development.md \
+	docs/pr-quality-review.md \
+	plan/HANDOFF.md.example \
+	SECURITY.md \
+	CONTRIBUTING.md \
+	.github/PULL_REQUEST_TEMPLATE.md \
+	.github/ISSUE_TEMPLATE.md \
+	SECURITY.md.example \
+	CONTRIBUTING.md.example
 
 sync:
 	$(PYTHON) scripts/sync.py
@@ -24,10 +31,12 @@ changelog:
 
 lint:
 	$(PYTHON) scripts/lint_style.py
-	$(PYTHON) scripts/check_us_spelling.py $(SPELLING_FILES)
-	$(PYTHON) scripts/check_english_only.py $(SPELLING_FILES)
+	$(PYTHON) scripts/check_us_spelling.py $(PROSE_FILES)
+	$(PYTHON) scripts/check_english_only.py $(PROSE_FILES)
 	$(PYTHON) scripts/check_hedging.py $(PROSE_FILES)
+	$(PYTHON) scripts/check_anti_delegation.py $(PROSE_FILES)
 	$(PYTHON) scripts/check_conflict_markers.py
+	$(PYTHON) scripts/check_test_names.py --all
 
 test:
 	$(PYTHON) scripts/run_tests.py

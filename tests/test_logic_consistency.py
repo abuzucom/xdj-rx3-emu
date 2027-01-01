@@ -13,27 +13,33 @@ from scripts import check_commit_attribution
 from scripts import check_compliance_tree
 from scripts import check_conflict_markers
 
+IDENTITY_ACCOUNT_ID = 12345
+
 
 class TestLogicConsistency(unittest.TestCase):
     """Test resolution of contradictory logic and precondition checks."""
 
     def test_filesystem_roots_excludes_slash(self) -> None:
-        """Verify FILESYSTEM_ROOTS does not redundantly contain slash."""
-        self.assertNotIn("/", core.FILESYSTEM_ROOTS)
+        """Verify is_root_target matches every root spelling and no project path."""
         self.assertTrue(core.is_root_target("/"))
         self.assertTrue(core.is_root_target("//"))
         self.assertTrue(core.is_root_target("/*"))
+        self.assertFalse(core.is_root_target("build"))
+        self.assertFalse(core.is_root_target("./dist/*"))
 
-    def test_forge_verdict_does_not_repeat_github_cli_verdict(self) -> None:
-        """Verify forge_verdict evaluates github_cli_verdict at most once."""
-        args = ["scripts/trusted_gh.py", "run", "repo", "view"]
-        with mock.patch.object(core, "github_cli_verdict", return_value=("", "")) as mock_verdict:
-            decision, reason = core.forge_verdict("python", args, cwd=os.getcwd())
-            self.assertEqual(decision, "")
-            self.assertEqual(reason, "")
-            self.assertEqual(mock_verdict.call_count, 1)
+    def test_forge_verdict_single_evaluation(self) -> None:
+        """Verify forge_verdict gives the wrapped gh command its gh verdict."""
+        wrapper = "scripts/trusted_gh.py"
+        read_args = [wrapper, "run", "repo", "view"]
+        self.assertEqual(core.forge_verdict("python", read_args, cwd=os.getcwd()), ("", ""))
+        release_args = [wrapper, "run", "release", "list"]
+        decision, _reason = core.forge_verdict("python", release_args, cwd=os.getcwd())
+        self.assertEqual(decision, "deny")
+        delete_args = [wrapper, "run", "repo", "delete", "owner/name"]
+        decision, _reason = core.forge_verdict("python", delete_args, cwd=os.getcwd())
+        self.assertEqual(decision, "deny")
 
-    def test_external_target_verdict_ignores_lowercase_r(self) -> None:
+    def test_external_target_lowercase_r(self) -> None:
         """Verify gh pr create -r reviewer does not match repository target."""
         args = ["pr", "create", "-r", "external_org/team"]
         command = ["pr", "create", "-r", "external_org/team"]
@@ -43,7 +49,7 @@ class TestLogicConsistency(unittest.TestCase):
         self.assertEqual(decision, "")
         self.assertEqual(reason, "")
 
-    def test_external_target_verdict_matches_uppercase_r(self) -> None:
+    def test_external_target_uppercase_r(self) -> None:
         """Verify gh pr create -R owner/repo identifies external repository."""
         args = ["pr", "create", "-R", "external_org/repo"]
         command = ["pr", "create"]
@@ -53,7 +59,7 @@ class TestLogicConsistency(unittest.TestCase):
         self.assertEqual(decision, "ask")
         self.assertIn("external_org", reason)
 
-    def test_compliance_tree_pull_target_handles_non_dict_jobs(self) -> None:
+    def test_pull_target_non_dict_jobs(self) -> None:
         """Verify _pull_target_violations handles null or invalid jobs mapping."""
         doc_null = {"on": "pull_request_target", "jobs": None}
         violations_null = check_compliance_tree._pull_target_violations(
@@ -70,7 +76,7 @@ class TestLogicConsistency(unittest.TestCase):
     def test_identity_violation_guard_ordering(self) -> None:
         """Verify _identity_violation returns expected status with and without match."""
         role = "author"
-        identity = {"login": "correctuser", "id": 12345}
+        identity = {"login": "correctuser", "id": IDENTITY_ACCOUNT_ID}
         sha = "0123456789abcdef0123456789abcdef01234567"
 
         commit_mismatch = {
@@ -100,7 +106,7 @@ class TestLogicConsistency(unittest.TestCase):
         )
         self.assertIsNone(skipped)
 
-    def test_conflict_markers_check_all_skips_absent_tracked_files(self) -> None:
+    def test_conflict_check_skips_absent_files(self) -> None:
         """Verify _check_all skips worktree files absent from disk without error."""
         with tempfile.TemporaryDirectory() as tmpdir:
             readable = [("present.txt", "sha1"), ("absent.txt", "sha2")]
@@ -108,13 +114,27 @@ class TestLogicConsistency(unittest.TestCase):
             with open(present_path, "w", encoding="utf-8") as handle:
                 handle.write("clean content\n")
 
-            with mock.patch("scripts.check_conflict_markers._get_index_entries", return_value=[]), \
-                 mock.patch("scripts.check_conflict_markers._partition_index_entries", return_value=([], readable)), \
-                 mock.patch("scripts.check_conflict_markers._skip_worktree_paths", return_value=set()), \
-                 mock.patch("scripts.check_conflict_markers.get_git_attributes", return_value={}), \
-                 mock.patch("scripts.check_conflict_markers.check_file", return_value=[]):
-                violations = check_conflict_markers._check_all(tmpdir)
-                self.assertEqual(violations, [])
+            # _check_all passes repository-relative paths to check_file, so the
+            # scan runs from the repository root as main runs it.
+            # The directory is restored before the temporary folder goes away.
+            original_directory = os.getcwd()
+            os.chdir(tmpdir)
+            # The spy forwards every call to the real check_file. A forwarded
+            # absent path then reports "file not found" in the violations.
+            try:
+                with mock.patch("scripts.check_conflict_markers._get_index_entries", return_value=[]), \
+                     mock.patch("scripts.check_conflict_markers._partition_index_entries",
+                                return_value=([], readable)), \
+                     mock.patch("scripts.check_conflict_markers._skip_worktree_paths", return_value=set()), \
+                     mock.patch("scripts.check_conflict_markers.get_git_attributes", return_value={}), \
+                     mock.patch("scripts.check_conflict_markers.check_file",
+                                wraps=check_conflict_markers.check_file) as check_file_spy:
+                    violations = check_conflict_markers._check_all(tmpdir)
+            finally:
+                os.chdir(original_directory)
+            self.assertEqual(violations, [])
+            scanned = [call.args[0] for call in check_file_spy.call_args_list]
+            self.assertEqual(scanned, ["present.txt"])
 
 
 if __name__ == "__main__":

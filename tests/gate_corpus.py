@@ -4,13 +4,13 @@
 Each round of review on these hooks found forms that passed while the
 tests written alongside them stayed green. Recording those forms as prose
 in a commit message loses them; recording them as another test class
-grows a file nobody rereads. They live here as rows instead, so a round's
+grows a file nobody rereads. This file keeps them as rows instead, so a round's
 findings arrive as data and every suite that imports this file asserts
 them.
 
 Both repositories import this file. A fix landing in one and not the
-other fails the other's suite, which is the only mechanism watching the
-two copies of these gates.
+other fails the other's suite. Nothing else watches the two copies of
+these gates.
 
 Rows carry the reason they exist. A row without one is a row nobody can
 judge when the expected verdict changes.
@@ -20,11 +20,16 @@ try:
 except ImportError:
     from json_line_worker import JsonLineWorkerProcess
 
+# A gate that sweeps a large repository reads thousands of files before it
+# answers. The budget leaves room for a sweep on a slow host while a stuck
+# worker still fails within the shard timeout.
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
+
 
 class HookWorker:
     """Invoke one hook process repeatedly through a JSON-line protocol."""
 
-    def __init__(self, hook_path, request_timeout: float = 5.0):
+    def __init__(self, hook_path, request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS):
         self.transport = JsonLineWorkerProcess(
             "hook",
             hook_path,
@@ -79,8 +84,8 @@ BASH_CASES = (
     ("{ rm -rf /tmp/x; }", ASK,
      "a brace group puts a command where a program name goes, so every"
      " verdict read the program as { and cleared the delete"),
-    ("{ git push --force; }", ASK, "the same group hiding a history rewrite"),
-    ("{ cp /tmp/evil hooks/_gate_core.py; }", ASK,
+    ("{ git push --force; }", DENY, "the same group hiding a history rewrite"),
+    ("{ cp /tmp/evil hooks/_gate_core.py; }", DENY,
      "and hiding a write to the gate deciding all of this"),
     ("echo `rm -rf /tmp/x`", ASK,
      "backtick substitution glued the command into argument tokens, so the"
@@ -91,14 +96,14 @@ BASH_CASES = (
     # Spellings of one act.
     ("rm -Rf /tmp/x", ASK, "case varies within a flag cluster"),
     ("rm --recursive --force /tmp/x", ASK, "long options spell the same act"),
-    ("git -C /repo push --force", ASK, "a global option precedes the subcommand"),
-    ("git push --force-with-lease=main:abc123", ASK,
+    ("git -C /repo push --force", DENY, "a global option precedes the subcommand"),
+    ("git push --force-with-lease=main:abc123", DENY,
      "a lease is not the consent the history rule requires"),
-    ("git push origin +HEAD:main", ASK, "a forced push carrying no flag"),
+    ("git push origin +HEAD:main", DENY, "a forced push carrying no flag"),
     ("git push origin :main", ASK, "an empty refspec deletes the ref"),
     ("git push --prune origin", ASK, "prune deletes every unmatched ref"),
 
-    # Roots deny rather than ask. Offering the choice is not consent.
+    # Roots deny instead of asking. Offering the choice is not consent.
     ("rm -rf /", DENY, "the filesystem root"),
     ("rm -rf /etc", DENY, "a system directory"),
     ("rm -rf /usr", DENY, "posixpath normalization, which os.path broke on Windows"),
@@ -129,7 +134,7 @@ BASH_CASES = (
      "the shell's own memory chooses what runs; a download is not the only source"),
     ("alias rm='true'", DENY,
      "an alias makes one name run another command, defeating reading a command"),
-    ("git reset --hard HEAD~1", DENY, "discards committed work with no ref left"),
+    ("git rebase -i HEAD~3", DENY, "an interactive rebase has no conflict preview"),
 
     # Asked, because each is legitimate with consent and forbidden without it.
     ("rm -rf build", ASK, "rule 2 carries no scope qualifier"),
@@ -138,7 +143,6 @@ BASH_CASES = (
     ("git branch -D feat/x", ASK, "discards possibly unmerged commits"),
     ("git clean -fdx", ASK, "removes ignored and untracked files together"),
     ("git commit --amend", ASK, "rewrites a commit that may be published"),
-    ("git rebase -i HEAD~3", ASK, "rewrites history"),
     ("kill 1234", ASK, "what a termination loses is not a gate's to weigh"),
     ("echo 'export X=1' >> ~/.bashrc", ASK, "runs at the start of every session"),
     ("find . -name '*.tmp' -delete", ASK, "find deletes without naming rm"),
@@ -160,6 +164,16 @@ BASH_CASES = (
     ("tar -czf x.tgz {src,doc}", ALLOW, "the same expansion as an operand"),
     ("git commit -m 'fix: a {brace} here'", ALLOW, "a brace inside a quoted argument"),
     ('echo "a `date` b"', ALLOW, "a backtick inside quotes stays inside them"),
+)
+
+# Each row's verdict depends on the history of the current repository.
+# A tree-replacing reset verifies the gate modules at its target commit. An
+# adopter's gate update commit has the previous gate set at HEAD~1. The
+# verdict there is deny. Suites run these rows in a scratch repository. No
+# commit in it holds a gate file.
+# (command, expected verdict, why this row exists)
+SCRATCH_REPOSITORY_BASH_CASES = (
+    ("git reset --hard HEAD~1", ASK, "Rule 2 consent names the branch and target revision"),
 )
 
 # (command, expected verdict, why this row exists)

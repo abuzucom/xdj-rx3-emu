@@ -163,7 +163,7 @@ class ViewerLifecycleTest(unittest.TestCase):
         viewer._canvas.viewer = viewer
         return viewer, root, backend
 
-    def test_expected_bridge_failure_reaches_status_queue(self) -> None:
+    def test_bridge_failure_reaches_status_queue(self) -> None:
         viewer, _root, _backend = self.create_viewer(_RaisingClient(BridgeConnectionError("connection refused")))
         viewer._client_thread.join(timeout=2.0)
 
@@ -190,7 +190,7 @@ class ViewerLifecycleTest(unittest.TestCase):
         self.assertIsInstance(errors[0], ValueError)
         viewer._close()
 
-    def test_close_error_propagates_after_root_destruction(self) -> None:
+    def test_close_error_propagates_after_destruction(self) -> None:
         client = _RaisingClient(wait_for_close=True)
         client.close_error = OSError("socket close failed")
         viewer, root, _backend = self.create_viewer(client)
@@ -202,7 +202,7 @@ class ViewerLifecycleTest(unittest.TestCase):
         self.assertFalse(viewer._client_thread.is_alive())
         self.assertTrue(root.destroyed)
 
-    def test_redraw_keeps_previous_display_reference_until_reconfigured(self) -> None:
+    def test_redraw_keeps_previous_display_reference(self) -> None:
         client = _RaisingClient(wait_for_close=True)
         viewer, _root, _backend = self.create_viewer(client)
         previous_display = object()
@@ -217,7 +217,7 @@ class ViewerLifecycleTest(unittest.TestCase):
         self.assertIs(viewer._display_image, source_image)
         viewer._close()
 
-    def test_startup_failure_cleans_backend_and_tk_root(self) -> None:
+    def test_startup_failure_cleans_up(self) -> None:
         root = _DestroyTrackingRoot()
         backend = _FakeBackend()
         with (
@@ -233,7 +233,7 @@ class ViewerLifecycleTest(unittest.TestCase):
         self.assertTrue(backend.closed)
         self.assertTrue(root.destroyed)
 
-    def test_startup_cleanup_failure_chains_original_error(self) -> None:
+    def test_cleanup_failure_chains_original_error(self) -> None:
         root = _DestroyTrackingRoot()
         backend = _FakeBackend()
         backend.close_error = OSError("backend close failed")

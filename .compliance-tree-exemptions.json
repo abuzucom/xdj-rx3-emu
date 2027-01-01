@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "pull_request_target": {
+    ".github/workflows/persona-review-labels.yml": {
+      "secrets": ["OLLAMA_API_KEY"],
+      "sha256": "603e0ee155a01a71189161d652c4c89df85a416f205267e3f2e091c46fab35c5",
+      "reusable_workflows": {
+        "abuzucom/agents-personas/.github/workflows/adorno-ui-review.yml@e66cbfd223eecf1172cb9bcefe9e4f8038acb631": null,
+        "abuzucom/agents-personas/.github/workflows/generay-time-review.yml@e66cbfd223eecf1172cb9bcefe9e4f8038acb631": null,
+        "abuzucom/agents-personas/.github/workflows/havel-privacy-review.yml@e66cbfd223eecf1172cb9bcefe9e4f8038acb631": null
+      },
+      "permissions": {"checks": "write", "pull-requests": "write"}
+    }
+  }
+}

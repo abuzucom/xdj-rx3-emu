@@ -18,22 +18,22 @@ def encode_powershell_command(command: str) -> str:
 class PowerShellPayloadCoverageTest(unittest.TestCase):
     """Reach strict decode and shell interpreter classification branches."""
 
-    def test_non_unc_path_returns_false_without_filesystem_access(self) -> None:
+    def test_non_unc_path_skips_filesystem(self) -> None:
         self.assertFalse(_gate_core._is_windows_unc_path("ordinary.txt"))
 
-    def test_extended_unc_path_uses_unc_prefix(self) -> None:
+    def test_extended_unc_path_is_unc(self) -> None:
         self.assertTrue(
             _gate_core._is_windows_unc_path(
                 r"\\?\UNC\server\share\screen.bin"
             )
         )
 
-    def test_extended_drive_path_is_not_a_unc_path(self) -> None:
+    def test_extended_drive_path_not_unc(self) -> None:
         self.assertFalse(
             _gate_core._is_windows_unc_path(r"\\?\C:\screen.bin")
         )
 
-    def test_decode_accepts_utf16le_and_rejects_malformed_payloads(self) -> None:
+    def test_decode_handles_utf16le_and_malformed(self) -> None:
         valid_payload = encode_powershell_command("Get-Date")
         odd_length_payload = base64.b64encode(b"x").decode("ascii")
         invalid_utf16_payload = base64.b64encode(b"\x00\xd8").decode("ascii")
@@ -55,7 +55,7 @@ class PowerShellPayloadCoverageTest(unittest.TestCase):
             (None, "PowerShell EncodedCommand is not valid UTF-16LE"),
         )
 
-    def test_payload_parser_handles_encoded_and_command_flags(self) -> None:
+    def test_parser_handles_encoded_command_flags(self) -> None:
         valid_payload = encode_powershell_command("Get-Date")
 
         self.assertEqual(
@@ -75,7 +75,7 @@ class PowerShellPayloadCoverageTest(unittest.TestCase):
             ("", ""),
         )
 
-    def test_interpreter_verdict_reaches_powershell_and_shell_payloads(self) -> None:
+    def test_interpreter_verdict_reaches_nested_payloads(self) -> None:
         encoded = encode_powershell_command("Get-Date")
 
         self.assertEqual(

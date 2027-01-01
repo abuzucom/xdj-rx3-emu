@@ -51,11 +51,11 @@ class ViewerResamplingTest(unittest.TestCase):
         pixels = bytes((1, 2, 3, 4, 5, 6, 7, 8))
         self.assertEqual(resize_rgba(2, 1, pixels, (2, 1)), pixels)
 
-    def test_single_pixel_destination_preserves_image_average(self) -> None:
+    def test_single_pixel_preserves_average(self) -> None:
         pixels = make_pattern(7, 5)
         self.assertEqual(resize_rgba(7, 5, pixels, (1, 1)), bytes((3, 2, 5, 255)))
 
-    def test_rejects_invalid_dimensions_and_pixel_lengths(self) -> None:
+    def test_rejects_invalid_dimensions_and_lengths(self) -> None:
         for width, height, pixels, target in (
             (0, 1, b"", (1, 1)),
             (1, -1, b"", (1, 1)),
@@ -67,7 +67,7 @@ class ViewerResamplingTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     resize_rgba(width, height, pixels, target)
 
-    def test_full_screen_tiles_preserve_colors_and_positions_in_ppm(self) -> None:
+    def test_ppm_preserves_tile_colors_positions(self) -> None:
         width, height = 1280, 800
         colors = ((16, 32, 48), (32, 96, 160), (192, 64, 32), (48, 160, 96))
         top = bytes((*colors[0], 255)) * 640 + bytes((*colors[1], 255)) * 640

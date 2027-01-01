@@ -35,7 +35,7 @@ class EventSerializationTest(unittest.TestCase):
         payload = serialize_event(event)
         self.assertEqual(payload, struct.pack("<iiiif", 0x4305, 4, 0, -3, 0.0))
 
-    def test_fader_event_serializes_value_and_analog(self) -> None:
+    def test_fader_serializes_value_and_analog(self) -> None:
         event = FaderEvent(key=ControlKey.TEMPO, value=64, channel=0, analog=0.0)
         payload = serialize_event(event)
         self.assertEqual(payload, struct.pack("<iiiif", ControlKey.TEMPO, 5, 0, 64, 0.0))

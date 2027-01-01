@@ -19,7 +19,7 @@ def make_snapshot() -> bytes:
 class LedSnapshotTest(unittest.TestCase):
     """Verify bounds before exposing firmware LED entries."""
 
-    def test_decode_preserves_decks_and_blink_period(self) -> None:
+    def test_decode_preserves_decks_and_blink(self) -> None:
         snapshot = LedSnapshot.decode(make_snapshot())
         self.assertEqual(snapshot.sequence, 7)
         self.assertTrue(snapshot.lit(1, 1, 0.3))

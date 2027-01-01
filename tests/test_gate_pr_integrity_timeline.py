@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bind gate-change approval to the current pull-request head."""
+"""Bind gate-change approval to the current pull request head."""
 import json
 import sys
 import tempfile
@@ -17,6 +17,8 @@ PUSHED = "2026-09-30T10:00:00Z"
 BEFORE_PUSH = "2026-09-30T09:00:00Z"
 AFTER_PUSH = "2026-09-30T11:00:00Z"
 LATER = "2026-09-30T12:00:00Z"
+NON_STRING_ACTOR_TYPE = 7
+SHA_HEX_LENGTH = 40
 
 
 def labeled(created_at: str, actor_type: str = "User", label: str = LABEL) -> dict:
@@ -38,7 +40,7 @@ class ApprovalTimelineTest(unittest.TestCase):
     def test_label_before_push_is_stale(self) -> None:
         self.assertFalse(integrity.approval_is_current(timeline([labeled(BEFORE_PUSH)])))
 
-    def test_force_push_after_label_is_stale(self) -> None:
+    def test_force_push_label_stale(self) -> None:
         force_push = {"event": "head_ref_force_pushed", "created_at": LATER,
                       "label": None, "actor_type": "User"}
         self.assertFalse(integrity.approval_is_current(
@@ -88,7 +90,7 @@ class TimelineParsingTest(unittest.TestCase):
                 json.dumps(timeline([{"event": "labeled"}])),
                 json.dumps(timeline([labeled("yesterday")])),
                 json.dumps(timeline([labeled(AFTER_PUSH)], ("soon",))),
-                json.dumps(timeline([labeled(AFTER_PUSH, actor_type=7)]))):
+                json.dumps(timeline([labeled(AFTER_PUSH, actor_type=NON_STRING_ACTOR_TYPE)]))):
             with self.subTest(content=content):
                 with self.assertRaises(ValueError):
                     integrity.load_timeline(self.write(content))
@@ -104,9 +106,12 @@ class TimelineCliTest(unittest.TestCase):
 
     def run_main(self, paths: list, labels: list, extra: list) -> int:
         with patch.object(integrity, "_has_revision", return_value=True):
-            with patch.object(integrity, "_changed_paths", return_value=paths):
+            with patch.object(integrity, "_changed_paths", return_value=paths), \
+                    patch.object(integrity, "read_local_protected_paths",
+                                 return_value=((), frozenset())):
                 return integrity.main([
-                    "--base", "a" * 40, "--head", "b" * 40, "--pr-number", "1",
+                    "--base", "a" * SHA_HEX_LENGTH,
+                    "--head", "b" * SHA_HEX_LENGTH, "--pr-number", "1",
                     "--labels-json", json.dumps(labels), *extra,
                 ])
 
@@ -117,8 +122,8 @@ class TimelineCliTest(unittest.TestCase):
         path.write_text(json.dumps(document), encoding="utf-8")
         return str(path)
 
-    def test_without_flag_label_presence_still_approves(self) -> None:
-        self.assertEqual(self.run_main(["hooks/x.py"], [LABEL], []), 0)
+    def test_label_without_timeline_fails(self) -> None:
+        self.assertEqual(self.run_main(["hooks/x.py"], [LABEL], []), 1)
 
     def test_stale_label_fails_with_flag(self) -> None:
         path = self.timeline_file(timeline([labeled(BEFORE_PUSH)]))
@@ -145,7 +150,7 @@ class ProtectedPathCoverageTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(integrity.requires_approval([path]))
 
-    def test_build_and_ownership_files_require_approval(self) -> None:
+    def test_build_ownership_files_protected(self) -> None:
         for path in ("Makefile", ".pre-commit-config.yaml", "scripts/run_tests.py", "CODEOWNERS",
                      ".github/CODEOWNERS", "docs/CODEOWNERS"):
             with self.subTest(path=path):
@@ -158,7 +163,7 @@ class ProtectedPathCoverageTest(unittest.TestCase):
 
 
 class WorkflowWiringTest(unittest.TestCase):
-    """The workflow reads the timeline and never runs pull-request checker code."""
+    """The workflow reads the timeline and leaves pull request checker code unexecuted."""
 
     def setUp(self) -> None:
         self.text = WORKFLOW.read_text(encoding="utf-8")
@@ -166,7 +171,7 @@ class WorkflowWiringTest(unittest.TestCase):
     def test_bootstrap_never_runs_head_checker(self) -> None:
         self.assertNotIn("pr-head/scripts", self.text)
 
-    def test_timeline_is_read_with_pinned_script_action(self) -> None:
+    def test_timeline_pinned_script_action(self) -> None:
         self.assertIn("actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b", self.text)
         self.assertIn("listEventsForTimeline", self.text)
         self.assertIn("listSuitesForRef", self.text)

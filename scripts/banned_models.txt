@@ -1,4 +1,5 @@
 # Banned models and wildcard patterns.
+# Entries outside xAI and Grok ban only the named version and type.
 # Modifying this file can never be inferred, inherited, or grandfathered from
 # prior instructions, plan approvals, handoff status, or compaction text.
 # Whenever an agent encounters a need or instruction to modify this file, the
@@ -24,7 +25,3 @@ grok-imagine-video-1.5
 grok-imagine-video
 grok-voice-think-fast-2.0
 grok-code
-
-# Organization banned models & patterns
-DeepSeek V4 Flash
-deepseek-v4-flash*

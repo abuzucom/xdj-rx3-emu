@@ -12,7 +12,7 @@ from hooks import block_destructive_powershell
 class PowerShellFastDenyTest(unittest.TestCase):
     """Ensure an existing deny skips redundant infrastructure path lookup."""
 
-    def test_unc_file_write_keeps_deny_without_filesystem_resolution(self) -> None:
+    def test_unc_file_write_denies_early(self) -> None:
         with patch.object(
             _gate_core,
             "infrastructure_path_verdict",
@@ -29,7 +29,7 @@ class PowerShellFastDenyTest(unittest.TestCase):
 class UncInfrastructurePathTest(unittest.TestCase):
     """Use lexical path checks for remote shares."""
 
-    def test_unc_write_target_skips_repository_path_resolution(self) -> None:
+    def test_unc_target_skips_path_resolution(self) -> None:
         with patch.object(
             _gate_core.os.path,
             "realpath",
@@ -65,7 +65,7 @@ class UncInfrastructurePathTest(unittest.TestCase):
 
         self.assertTrue(protected)
 
-    def test_unknown_unc_manifest_fails_closed_without_reading_share(self) -> None:
+    def test_unknown_unc_manifest_fails_closed(self) -> None:
         with patch.object(
             _gate_core,
             "_infrastructure_manifest_text",

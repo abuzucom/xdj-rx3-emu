@@ -23,11 +23,21 @@ import gate_corpus
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOKS = REPO_ROOT / "hooks"
 BLOCKING_EXIT_CODE = 2
+STDERR_TAIL_CHARACTERS = 300
 # Enough repeated interpreter names to exceed Python's default recursion limit.
 INTERPRETER_CHAIN_LENGTH = 3000
 # One level past MAX_GROUP_DEPTH in hooks/_gate_core.py.
 EXCESS_GROUP_DEPTH = 33
+# Module cache of one persistent hook worker per hook script. One process per command
+# would dominate the run time. tearDownModule closes every worker.
 _WORKERS = {}
+
+
+def tearDownModule() -> None:
+    """Close each cached hook worker so no hook process outlives this module."""
+    for worker in list(_WORKERS.values()):
+        worker.close()
+    _WORKERS.clear()
 
 
 def invoke_gate(tool_name: str, command: str) -> tuple:
@@ -47,12 +57,14 @@ def invoke_gate(tool_name: str, command: str) -> tuple:
 
 def run_bash(command: str) -> tuple:
     """Return the Bash gate's (exit code, decision) for `command`."""
-    return invoke_gate("Bash", command)[:2]
+    code, decision, _stderr = invoke_gate("Bash", command)
+    return code, decision
 
 
 def run_powershell(command: str) -> tuple:
     """Return the PowerShell gate's (exit code, decision) for `command`."""
-    return invoke_gate("PowerShell", command)[:2]
+    code, decision, _stderr = invoke_gate("PowerShell", command)
+    return code, decision
 
 
 def load_hook(name: str):
@@ -95,7 +107,7 @@ class PipelineSplitTest(unittest.TestCase):
         "cat a.sh |(sh)",
     )
 
-    def test_group_nesting_past_the_bound_denies(self):
+    def test_deep_group_nesting_denies(self):
         for inner in ("node a.js && node b.js", "ls && echo hi"):
             with self.subTest(inner=inner):
                 command = "( " * EXCESS_GROUP_DEPTH + inner + " )" * EXCESS_GROUP_DEPTH
@@ -116,26 +128,26 @@ class PipelineSplitTest(unittest.TestCase):
         "Get-Content a.ps1 | iex",
     )
 
-    def test_bash_list_operators_do_not_read_as_pipes(self):
+    def test_bash_list_operators(self):
         for command in self.BASH_ALLOW:
             with self.subTest(command=command):
                 _, decision = run_bash(command)
                 self.assertEqual(decision, "")
 
-    def test_bash_real_pipes_into_interpreters_still_deny(self):
+    def test_bash_interpreter_pipes_deny(self):
         for command in self.BASH_DENY:
             with self.subTest(command=command):
                 code, decision = run_bash(command)
                 self.assertEqual(code, BLOCKING_EXIT_CODE)
                 self.assertEqual(decision, "deny")
 
-    def test_powershell_list_operators_do_not_read_as_pipes(self):
+    def test_powershell_list_operators(self):
         for command in self.POWERSHELL_ALLOW:
             with self.subTest(command=command):
                 _, decision = run_powershell(command)
                 self.assertEqual(decision, "")
 
-    def test_powershell_real_pipes_into_interpreters_still_deny(self):
+    def test_powershell_interpreter_pipes_deny(self):
         for command in self.POWERSHELL_DENY:
             with self.subTest(command=command):
                 code, decision = run_powershell(command)
@@ -159,10 +171,10 @@ class InterpreterChainDepthTest(unittest.TestCase):
             input=json.dumps(payload), capture_output=True, text=True,
             check=False)
 
-    def test_long_interpreter_chain_with_payload_denies(self):
+    def test_long_interpreter_chain_denies(self):
         command = "bash " * INTERPRETER_CHAIN_LENGTH + "-c 'echo hi'"
         result = self.run_real_hook(command)
-        self.assertEqual(result.returncode, BLOCKING_EXIT_CODE, result.stderr[-300:])
+        self.assertEqual(result.returncode, BLOCKING_EXIT_CODE, result.stderr[-STDERR_TAIL_CHARACTERS:])
 
     def test_short_chains_keep_their_verdicts(self):
         for command, expected in (("busybox sh -c 'echo hi'", "deny"),

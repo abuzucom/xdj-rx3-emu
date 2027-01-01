@@ -36,7 +36,7 @@ class FeedbackBackend:
 class LeftPlayFeedbackTest(unittest.TestCase):
     """Keep hardware output limited to channel zero and note zero."""
 
-    def test_fragmented_headless_frame_reaches_left_led(self) -> None:
+    def test_fragmented_frame_reaches_left_led(self) -> None:
         output = RecordingOutput()
         feedback = LeftPlayFeedback(output)
         client = BridgeClient(FeedbackBackend(feedback), "127.0.0.1", 4480)
@@ -64,7 +64,7 @@ class LeftPlayFeedbackTest(unittest.TestCase):
             feedback.tick(now)
         self.assertEqual(output.messages, [[0x90, 0, 127], [0x90, 0, 0], [0x90, 0, 127]])
 
-    def test_invalid_snapshot_preserves_last_valid_state(self) -> None:
+    def test_invalid_snapshot_preserves_valid_state(self) -> None:
         output = RecordingOutput()
         feedback = LeftPlayFeedback(output)
         feedback.update(make_snapshot())
@@ -87,7 +87,7 @@ class LeftPlayFeedbackTest(unittest.TestCase):
         feedback.close()
         self.assertTrue(output.closed)
 
-    def test_close_is_idempotent_and_prevents_output(self) -> None:
+    def test_repeated_close_prevents_output(self) -> None:
         output = RecordingOutput()
         feedback = LeftPlayFeedback(output)
         feedback.update(make_snapshot())

@@ -117,7 +117,7 @@ def _default_options() -> Options:
 class BootstrapUsbSourceTest(unittest.TestCase):
     """Cover the USB1 source sync stage."""
 
-    def test_resolve_usb1_source_prefers_argument_over_env(self) -> None:
+    def test_usb1_source_argument_overrides_env(self) -> None:
         with patch.dict("os.environ", {USB1_SOURCE_ENV: r"C:\env\music"}):
             options = Options(
                 check_only=False,
@@ -129,28 +129,28 @@ class BootstrapUsbSourceTest(unittest.TestCase):
             )
             self.assertEqual(_resolve_usb1_source(options), r"C:\arg\music")
 
-    def test_resolve_usb1_source_falls_back_to_env(self) -> None:
+    def test_usb1_source_falls_back_env(self) -> None:
         with patch.dict("os.environ", {USB1_SOURCE_ENV: r"C:\env\music"}):
             options = Options(
                 check_only=False, no_run=False, no_usb=False, skip_download=False, no_usb1_sync=False, usb1_source=None
             )
             self.assertEqual(_resolve_usb1_source(options), r"C:\env\music")
 
-    def test_resolve_usb1_source_returns_none_when_unset(self) -> None:
+    def test_unset_usb1_source_is_none(self) -> None:
         with patch.dict("os.environ", {}, clear=True):
             self.assertIsNone(_resolve_usb1_source(_default_options()))
 
-    def test_resolve_usb1_source_treats_empty_string_as_unset(self) -> None:
+    def test_empty_usb1_source_is_unset(self) -> None:
         with patch.dict("os.environ", {USB1_SOURCE_ENV: r"C:\env\music"}):
             options = Options(
                 check_only=False, no_run=False, no_usb=False, no_usb1_sync=False, skip_download=False, usb1_source=""
             )
         self.assertIsNone(_resolve_usb1_source(options))
 
-    def test_wsl_path_translates_windows_drive_path(self) -> None:
+    def test_wsl_path_translates_windows_drive(self) -> None:
         self.assertEqual(_wsl_path_from_windows(r"C:\Music\140"), "/mnt/c/Music/140")
 
-    def test_wsl_path_translates_path_with_spaces(self) -> None:
+    def test_wsl_path_translates_spaces(self) -> None:
         self.assertEqual(_wsl_path_from_windows(r"C:\My Music\140"), "/mnt/c/My Music/140")
 
     def test_wsl_path_normalizes_trailing_separator(self) -> None:
@@ -168,7 +168,7 @@ class BootstrapUsbSourceTest(unittest.TestCase):
         self.assertIn("must be absolute", message)
         self.assertIn("relative", message)
 
-    def test_wsl_path_rejects_unc_and_drive_relative_paths(self) -> None:
+    def test_wsl_path_rejects_unsupported_paths(self) -> None:
         with self.assertRaises(BootstrapError) as ctx:
             _wsl_path_from_windows(r"\\server\share")
         self.assertIn("drive letter", str(ctx.exception))
@@ -176,7 +176,7 @@ class BootstrapUsbSourceTest(unittest.TestCase):
             _wsl_path_from_windows(r"\Windows")
         self.assertIn("must be absolute", str(ctx.exception))
 
-    def test_sync_usb1_source_rsyncs_existing_folder(self) -> None:
+    def test_usb1_sync_copies_existing_folder(self) -> None:
         runner = FakeRunner()
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "music"
@@ -195,7 +195,7 @@ class BootstrapUsbSourceTest(unittest.TestCase):
         # The source path is passed as an environment variable, not embedded.
         self.assertEqual(runner.calls[0][2], {"RX3_SRC": expected_wsl, "RX3_ROOT": ""})
 
-    def test_sync_usb1_source_quotes_shell_metacharacters(self) -> None:
+    def test_usb1_sync_quotes_shell_metacharacters(self) -> None:
         runner = FakeRunner()
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "music'; echo pwned"
@@ -210,7 +210,7 @@ class BootstrapUsbSourceTest(unittest.TestCase):
         self.assertNotIn(expected_wsl, script)
         self.assertEqual(runner.calls[0][2]["RX3_SRC"], expected_wsl)
 
-    def test_sync_usb1_source_fails_when_folder_missing_in_wsl(self) -> None:
+    def test_usb1_sync_missing_folder_fails(self) -> None:
         runner = FakeRunner()
         runner.scripted.append(
             ("test -d", subprocess.CompletedProcess(["wsl.exe"], 1, b"", b"SRC_MISSING")),
@@ -220,19 +220,19 @@ class BootstrapUsbSourceTest(unittest.TestCase):
         message = str(ctx.exception)
         self.assertIn("USB1 source folder does not exist in WSL", message)
 
-    def test_sync_usb1_source_rejects_drive_root(self) -> None:
+    def test_usb1_sync_rejects_drive_root(self) -> None:
         runner = FakeRunner()
         with self.assertRaises(BootstrapError) as ctx:
             sync_usb1_source(runner, "C:\\")
         self.assertIn("cannot be a drive root", str(ctx.exception))
 
-    def test_sync_usb1_source_rejects_parent_traversal(self) -> None:
+    def test_usb1_sync_rejects_parent_traversal(self) -> None:
         runner = FakeRunner()
         with self.assertRaises(BootstrapError) as ctx:
             sync_usb1_source(runner, r"C:\Music\..\Windows")
         self.assertIn("must not traverse parents", str(ctx.exception))
 
-    def test_sync_usb1_source_rejects_normalized_traversal_outside_allowed_root(self) -> None:
+    def test_usb1_sync_rejects_normalized_traversal(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             music = Path(tmp) / "Music"
             music.mkdir()
@@ -248,7 +248,7 @@ class BootstrapUsbSourceTest(unittest.TestCase):
             str(ctx.exception),
         )
 
-    def test_sync_usb1_source_allowed_root_is_case_insensitive(self) -> None:
+    def test_usb1_allowed_root_ignores_case(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             allowed = Path(tmp) / "Allowed"
             allowed.mkdir()
@@ -260,7 +260,7 @@ class BootstrapUsbSourceTest(unittest.TestCase):
         commands = [call[0][-1] for call in runner.calls]
         self.assertTrue(any("readlink -f" in command for command in commands))
 
-    def test_sync_usb1_source_empty_allowed_root_env_is_unset(self) -> None:
+    def test_usb1_empty_allowed_root_unset(self) -> None:
         runner = FakeRunner()
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "music"
@@ -272,7 +272,7 @@ class BootstrapUsbSourceTest(unittest.TestCase):
         # No allowed root means RX3_ROOT is empty, so the containment check is skipped.
         self.assertEqual(runner.calls[0][2].get("RX3_ROOT"), "")
 
-    def test_sync_usb1_source_honors_allowed_root_env(self) -> None:
+    def test_usb1_sync_honors_allowed_root(self) -> None:
         runner = FakeRunner()
         runner.consume_scripted = True
         runner.scripted.append(("readlink -f", _completed(["wsl.exe"], 0)))
@@ -302,7 +302,7 @@ class BootstrapUsbSourceTest(unittest.TestCase):
                     sync_usb1_source(runner, _windows_path_under_tmp(tmp, outside))
         self.assertIn("outside allowed root", str(ctx.exception))
 
-    def test_plan_appends_sync_stage_when_source_configured(self) -> None:
+    def test_configured_source_adds_sync_stage(self) -> None:
         options = Options(
             check_only=False,
             no_run=False,
@@ -314,7 +314,7 @@ class BootstrapUsbSourceTest(unittest.TestCase):
         titles = [title for title, _ in build_phase_plan(options)]
         self.assertIn("Sync USB1 music", titles)
 
-    def test_plan_omits_sync_stage_when_source_unset(self) -> None:
+    def test_unset_source_omits_sync_stage(self) -> None:
         titles = [title for title, _ in build_phase_plan(_default_options())]
         self.assertNotIn("Sync USB1 music", titles)
 
@@ -330,7 +330,7 @@ class BootstrapUsbSourceTest(unittest.TestCase):
         titles = [title for title, _ in build_phase_plan(options)]
         self.assertNotIn("Sync USB1 music", titles)
 
-    def test_no_usb1_sync_drops_sync_stage_but_keeps_usb_seed(self) -> None:
+    def test_no_usb1_sync_keeps_seed(self) -> None:
         options = Options(
             check_only=False,
             no_run=False,
@@ -347,7 +347,7 @@ class BootstrapUsbSourceTest(unittest.TestCase):
 class BootstrapEnvironmentTest(unittest.TestCase):
     """Cover the environment check phase."""
 
-    def test_check_passes_with_distro_and_packages(self) -> None:
+    def test_check_passes_when_installed(self) -> None:
         runner = FakeRunner()
         runner.scripted.append(("wsl.exe -l -q", _completed(["wsl.exe"], 0, b"Ubuntu\n")))
         with patch("shutil.which", return_value="C:\\tools\\bin"):
@@ -369,7 +369,7 @@ class BootstrapEnvironmentTest(unittest.TestCase):
                 check_environment(runner)
         self.assertIn("No WSL distribution", str(ctx.exception))
 
-    def test_check_reports_missing_packages_with_apt_hint(self) -> None:
+    def test_missing_packages_show_apt_hint(self) -> None:
         runner = FakeRunner()
         runner.scripted.append(("wsl.exe -l -q", _completed(["wsl.exe"], 0, b"Ubuntu\n")))
         runner.scripted.append(("command -v", _completed(["wsl.exe"], 0, b"MISSING:qemu-arm\nMISSING:mformat\n")))
@@ -432,7 +432,7 @@ class BootstrapStagingTest(unittest.TestCase):
             fetch_handoff(runner)
         self.assertIn("commit mismatch", str(ctx.exception))
 
-    def test_firmware_phase_defaults_to_verified_download(self) -> None:
+    def test_firmware_defaults_to_verified_download(self) -> None:
         runner = FakeRunner()
         acquire_firmware_archive(runner, _default_options())
         args = runner.calls[0][0]
@@ -488,7 +488,7 @@ class BootstrapStagingTest(unittest.TestCase):
 class BootstrapPlanTest(unittest.TestCase):
     """Cover phase list assembly and the main entry point."""
 
-    def test_check_only_plan_has_single_phase(self) -> None:
+    def test_check_only_has_single_phase(self) -> None:
         options = Options(
             check_only=True, no_run=False, no_usb=False, skip_download=False, no_usb1_sync=False, usb1_source=None
         )
@@ -500,7 +500,7 @@ class BootstrapPlanTest(unittest.TestCase):
         self.assertEqual(plan[-1][0], "Launch emulator")
         self.assertEqual(plan[0][0], "Check environment")
 
-    def test_no_run_and_no_usb_drop_phases(self) -> None:
+    def test_skip_flags_drop_phases(self) -> None:
         options = Options(
             check_only=False, no_run=True, no_usb=True, skip_download=False, no_usb1_sync=False, usb1_source=None
         )
@@ -508,7 +508,7 @@ class BootstrapPlanTest(unittest.TestCase):
         self.assertNotIn("Launch emulator", titles)
         self.assertNotIn("Seed virtual USB stick", titles)
 
-    def test_main_returns_error_on_failed_phase(self) -> None:
+    def test_failed_phase_returns_error(self) -> None:
         with patch("shutil.which", return_value=None):
             result = main(["--check-only"])
         self.assertEqual(result, 1)
