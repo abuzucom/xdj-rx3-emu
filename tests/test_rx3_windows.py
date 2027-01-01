@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import subprocess
 import tempfile
 import unittest
@@ -21,6 +23,7 @@ from windows.rx3_windows import (
     SMOKE_TEST_SCRIPT,
     USB1_ALLOWED_ROOT_ENV,
     USB1_SOURCE_ENV,
+    WSL_INSTALL_HINT,
     BootstrapError,
     Options,
     _resolve_usb1_source,
@@ -512,6 +515,29 @@ class BootstrapPlanTest(unittest.TestCase):
         with patch("shutil.which", return_value=None):
             result = main(["--check-only"])
         self.assertEqual(result, 1)
+
+    def test_main_without_wsl_prints_install_steps(self) -> None:
+        errors = io.StringIO()
+        with patch("shutil.which", return_value=None), contextlib.redirect_stderr(errors):
+            result = main([])
+        self.assertEqual(result, 1)
+        self.assertIn(WSL_INSTALL_HINT, errors.getvalue())
+
+    def test_main_stops_before_staging_when_session_exists(self) -> None:
+        runner = FakeRunner()
+        runner.scripted.append(("-l -q", _completed(["wsl.exe"], 0, b"Ubuntu\n")))
+        busy = subprocess.CompletedProcess(["wsl.exe"], 1, b"", b"ERROR: RX3 processes already exist (PIDs 42).")
+        runner.scripted.append(("python3 -", busy))
+        errors = io.StringIO()
+        with (
+            patch("shutil.which", return_value="C:\\tools\\bin"),
+            patch("windows.rx3_windows.CommandRunner", return_value=runner),
+            contextlib.redirect_stderr(errors),
+        ):
+            result = main([])
+        self.assertEqual(result, 1)
+        self.assertIn("PIDs 42", errors.getvalue())
+        self.assertFalse(any("mkdir -p ~/rx3" in call[0][-1] for call in runner.calls))
 
     def test_main_runs_check_only_cleanly(self) -> None:
         with (

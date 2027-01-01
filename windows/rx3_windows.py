@@ -151,6 +151,17 @@ def check_environment(runner: CommandRunner) -> None:
         )
 
 
+def check_existing_session(runner: CommandRunner) -> None:
+    """Stop before staging when RX3 processes or the bridge port are in use."""
+    guard_path = WSL_SOURCE_DIR / "rx3_guard.py"
+    try:
+        guard = guard_path.read_bytes()
+    except OSError as exc:
+        raise BootstrapError(f"Cannot read {guard_path}: {exc}. Restore the repository files") from exc
+    result = runner.run(["wsl.exe", "python3", "-"], input_bytes=guard)
+    require_success(result, "RX3 process preflight", "Close the existing RX3 session before retrying")
+
+
 def stage_wsl_files(runner: CommandRunner) -> None:
     """Copy the repository wsl directory into the WSL home as ~/rx3."""
     require_success(runner.run(wsl_script("mkdir -p ~/rx3")), "WSL home staging", "Check the WSL distribution")
@@ -352,6 +363,7 @@ def build_phase_plan(options: Options) -> list[tuple[str, PhaseAction]]:
         return [("Check environment", check_environment)]
     plan: list[tuple[str, PhaseAction]] = [
         ("Check environment", check_environment),
+        ("Check for an existing RX3 session", check_existing_session),
         ("Stage WSL files", stage_wsl_files),
         ("Fetch rx3-handoff tooling", fetch_handoff),
         ("Acquire firmware archive", lambda runner: acquire_firmware_archive(runner, options)),
@@ -408,15 +420,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     options = parse_args(argv)
     plan = build_phase_plan(options)
     runner = CommandRunner()
-    if not options.check_only:
-        print("Checking for an existing RX3 session before bootstrap.")
-        try:
-            guard = (WSL_SOURCE_DIR / "rx3_guard.py").read_bytes()
-            result = runner.run(["wsl.exe", "python3", "-"], input_bytes=guard)
-            require_success(result, "RX3 process preflight", "Close the existing RX3 session before retrying")
-        except (BootstrapError, OSError, subprocess.SubprocessError) as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return 1
     for index, (title, action) in enumerate(plan, start=1):
         print(f"[{index}/{len(plan)}] {title}...")
         try:

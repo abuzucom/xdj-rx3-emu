@@ -60,6 +60,7 @@ Every phase is idempotent. Re-run `rx3.cmd` after a failure. The plan skips fini
 | Phase | Action |
 |---|---|
 | Check environment | Verifies WSL, the distribution, Windows tar, and the WSL packages. |
+| Check for an existing RX3 session | Stops when RX3 processes or the bridge port are in use. |
 | Stage WSL files | Copies the repository `wsl/` directory into `~/rx3`. |
 | Fetch rx3-handoff tooling | Clones `abuzucom/Rx3-flx4` at the pinned commit and copies `rx3-handoff/` into `~/rx3`. |
 | Acquire firmware archive | Downloads `XDJ-RX3_v120.zip` and verifies it against `firmware/firmware.sha256`. |

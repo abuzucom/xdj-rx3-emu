@@ -1,4 +1,4 @@
-"""Own RX3 child process groups until console EOF, a signal, or child exit."""
+"""Own RX3 child sessions until console EOF, a signal, or child exit."""
 
 import argparse
 import os
@@ -11,26 +11,55 @@ import time
 
 # Poll child and console state ten times per second.
 POLL_SECONDS = 0.1
-# Allow graceful shutdown for two seconds before killing child groups.
+# Allow graceful shutdown for two seconds before killing child sessions.
 STOP_SECONDS = 2.0
+# Proc reports zombie and dead processes with these states. Signals cannot stop them.
+DEAD_STATES = (b"Z", b"X")
 PROBE_TIMEOUT_SECONDS = 30.0
 
 
+def find_session_groups(session_id: int, proc: Path = Path("/proc")) -> set[int]:
+    """Find the process groups of every live process in one session."""
+    groups = set()
+    if not proc.is_dir():
+        return groups
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            stat = entry.joinpath("stat").read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        # The process name can hold spaces and parentheses, so parse after the last one.
+        state, _parent, group, session = stat.rpartition(b")")[2].split()[:4]
+        if int(session) == session_id and state not in DEAD_STATES:
+            groups.add(int(group))
+    return groups
+
+
+def _signal_sessions(children: list[subprocess.Popen], signum: int) -> None:
+    """Signal every process group inside the sessions that the children lead."""
+    for child in children:
+        for group in {child.pid} | find_session_groups(child.pid):
+            try:
+                os.killpg(group, signum)
+            except ProcessLookupError:
+                continue
+
+
 def stop_children(children: list[subprocess.Popen]) -> None:
-    """Terminate only groups created by this supervisor and reap direct children."""
-    for child in children:
-        try:
-            os.killpg(child.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            continue
+    """Terminate only sessions created by this supervisor and reap direct children.
+
+    A command such as timeout moves the player into a process group of its own.
+    The session ID still identifies that player after the shell exits.
+    """
+    _signal_sessions(children, signal.SIGTERM)
     deadline = time.monotonic() + STOP_SECONDS
-    while time.monotonic() < deadline and any(child.poll() is None for child in children):
+    while time.monotonic() < deadline and any(
+        child.poll() is None or find_session_groups(child.pid) for child in children
+    ):
         time.sleep(POLL_SECONDS)
-    for child in children:
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            continue
+    _signal_sessions(children, signal.SIGKILL)
     for child in children:
         child.wait()
 
@@ -64,9 +93,7 @@ def supervise(commands: list[list[str]], watch_stdin: bool, timeout: float = 0, 
                 raise RuntimeError("Could not inspect the RX3 child's process group.") from error
             except OSError as error:
                 _terminate_untracked_child(child)
-                raise RuntimeError(
-                    f"Could not inspect the RX3 child's process group (error {error.errno})."
-                ) from error
+                raise RuntimeError(f"Could not inspect the RX3 child's process group (error {error.errno}).") from error
             if group_id != child.pid:
                 _terminate_untracked_child(child)
                 raise RuntimeError("RX3 child did not start in its own process group")
