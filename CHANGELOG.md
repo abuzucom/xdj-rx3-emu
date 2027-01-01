@@ -6,32 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 One deviation applies. A version heading parenthesizes the release date.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.8.4] (2026-10-08)
+## [0.9.1] (2027-01-01)
 
 ### Fixed
-- Treat clean child exits as successful and prioritize console EOF during shutdown.
-- Report process-group inspection failures with the child exit status.
-- Share the bridge port default between the guard and runtime supervisor.
-- Parse bridge port strings through one shared validator.
-- Show a bootstrap hint when the RX3 runtime directory is missing.
-- Handle optional Windows stdin pipes during cleanup.
-
-## [0.8.3] (2026-10-08)
-
-### Fixed
-- Validate the configured bridge port before startup and binding.
-- Detect RX3 zombies through their proc process name.
-- Confirm each supervised child owns its process group before cleanup.
-- Name the bounded lifecycle probe timeout.
-- Clarify that the runtime lock protects the final process and port checks.
-
-## [0.8.2] (2026-10-08)
-
-### Fixed
-- Console closure stops the owned RX3 player and bridge process group.
-- Startup reports existing RX3 processes and occupied bridge ports before bootstrap.
+- Console closure stops the owned RX3 player, bridge, and USB helper.
+- Console closure stops a player that `RX3_TIMEOUT` started.
+- The player gets two seconds to shut down before a forced stop.
+- Startup reports existing RX3 processes, RX3 zombies, and an occupied bridge port before staging files.
+- Startup prints the WSL install steps before the session check runs.
 - A runtime lock prevents concurrent launches from sharing firmware files.
-- Failed runtime sessions retain the console error output.
+- Failed sessions keep error output visible and report the child exit status.
+- Startup rejects an `RX3_PORT` value outside 1024 to 65535.
+- A missing RX3 runtime directory produces a bootstrap hint.
+
+## [0.9.0] (2026-10-08)
+
+### Added
+- The Windows controller client plays master PCM through the default audio device.
+- Bounded PCM buffering limits stale playback latency.
+- The bridge client routes master PCM frames to the Windows audio sink.
 
 ## [0.8.1] (2026-10-08)
 
