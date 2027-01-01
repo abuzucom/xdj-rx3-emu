@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 One deviation applies. A version heading parenthesizes the release date.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.9.1] (2027-01-01)
+## [0.9.2] (2027-01-01)
 
 ### Fixed
 - Console closure stops the owned RX3 player, bridge, and USB helper.
@@ -18,6 +18,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Failed sessions keep error output visible and report the child exit status.
 - Startup rejects an `RX3_PORT` value outside 1024 to 65535.
 - A missing RX3 runtime directory produces a bootstrap hint.
+
+## [0.9.1] (2027-01-01)
+
+### Added
+
+- Add a Roadmap section to the README. It links the task index in the GitHub
+  issues.
 
 ## [0.9.0] (2026-10-08)
 
