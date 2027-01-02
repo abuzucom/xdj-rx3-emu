@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- Drop one stale entry from `hook-coverage-baseline.json`. The tests here
+  reach the statement that the entry records.
 - Add a Roadmap section to the README. It links the task index in the GitHub
   issues.
 

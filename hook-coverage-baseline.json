@@ -52,7 +52,6 @@
     "block_destructive_cmd.py::classify_service_or_task": 2,
     "block_destructive_cmd.py::main": 1,
     "block_destructive_powershell.py::_argument_list_verdict": 2,
-    "block_destructive_powershell.py::_interpreter_verdict": 1,
     "block_destructive_powershell.py::_program_verdict": 1,
     "block_destructive_powershell.py::_run": 1,
     "block_destructive_powershell.py::classify": 2,

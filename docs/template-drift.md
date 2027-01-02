@@ -30,8 +30,9 @@ its copies, `scripts/`, `hooks/`, `skills/`, `tests/`, `broker/`,
   the prose files of this repository.
 - `.gitattributes`, `.claudeignore`, `.editorconfig`, and `.gitignore` hold
   the local entries after the template entries.
-- `hook-coverage-baseline.json` is the template file. The tool refuses to
-  write a baseline as root.
+- `hook-coverage-baseline.json` drops one template entry,
+  `block_destructive_powershell.py::_interpreter_verdict`. The tests here
+  reach that statement.
 - The review callers pin `abuzucom/agents-personas` v1.19.1 at
   `e66cbfd223eecf1172cb9bcefe9e4f8038acb631`.
   The template pins 1.6.2.
@@ -63,8 +64,8 @@ Every taken file not listed here matches its source byte for byte.
 - `ruff.toml` sets `target-version = "py311"` and excludes `ci/`, `hooks/`,
   `tests/`, `tools/`, and the agents scripts. Those copies stay byte-identical
   with the sources. The rough block tier reports 168 findings in the copies.
-- `hook-coverage-baseline.json` is the template file, copied in place of
-  regenerated. The remaining files under `hooks/` match the template except
+- `hook-coverage-baseline.json` is the template file without that one entry.
+  The remaining files under `hooks/` match the template except
   for the differences listed below.
 - `hooks/block_destructive_powershell.py` returns established deny verdicts
   before running later filesystem checks. This avoids resolving remote UNC
