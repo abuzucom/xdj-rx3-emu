@@ -94,7 +94,10 @@ class CommandRunner:
     def launch(self, args: Sequence[str]) -> None:
         """Start a detached command in its own console window."""
         creation_flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-        subprocess.Popen(list(args), creationflags=creation_flags)
+        subprocess.Popen(
+            [sys.executable, str(REPO_ROOT / "windows" / "rx3_session.py"), *args],
+            creationflags=creation_flags,
+        )
 
 
 def require_success(result: subprocess.CompletedProcess[bytes], action: str, recovery: str) -> None:
@@ -146,6 +149,17 @@ def check_environment(runner: CommandRunner) -> None:
         raise BootstrapError(
             f"Missing WSL packages: {', '.join(missing)}. Install them inside WSL: {APT_INSTALL_PREFIX} {packages}"
         )
+
+
+def check_existing_session(runner: CommandRunner) -> None:
+    """Stop before staging when RX3 processes or the bridge port are in use."""
+    guard_path = WSL_SOURCE_DIR / "rx3_guard.py"
+    try:
+        guard = guard_path.read_bytes()
+    except OSError as exc:
+        raise BootstrapError(f"Cannot read {guard_path}: {exc}. Restore the repository files") from exc
+    result = runner.run(["wsl.exe", "python3", "-"], input_bytes=guard)
+    require_success(result, "RX3 process preflight", "Close the existing RX3 session before retrying")
 
 
 def stage_wsl_files(runner: CommandRunner) -> None:
@@ -349,6 +363,7 @@ def build_phase_plan(options: Options) -> list[tuple[str, PhaseAction]]:
         return [("Check environment", check_environment)]
     plan: list[tuple[str, PhaseAction]] = [
         ("Check environment", check_environment),
+        ("Check for an existing RX3 session", check_existing_session),
         ("Stage WSL files", stage_wsl_files),
         ("Fetch rx3-handoff tooling", fetch_handoff),
         ("Acquire firmware archive", lambda runner: acquire_firmware_archive(runner, options)),

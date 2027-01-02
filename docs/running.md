@@ -33,6 +33,17 @@ sudo apt-get update && sudo apt-get install -y python3 curl rsync qemu-user mtoo
 2. Wait for the bootstrap phases to finish.
 3. Watch the emulator console window. The bridge listens on 127.0.0.1:4480 after about a minute.
 
+Keep the emulator console open during playback. Closing that window stops its
+player, bridge, and USB announcement helper. Startup checks for existing RX3
+processes, including zombie RX3 processes, and an occupied bridge port before
+changing runtime files. A warning reports leftover process IDs. Startup never terminates an existing session.
+Close the existing session before retrying. Failed sessions retain error output
+until Enter closes the console.
+
+The bootstrap preflight gives an early warning. The WSL supervisor repeats the
+process and port checks while holding the runtime lock before starting children.
+The bridge port must be between 1024 and 65535.
+
 Command-line switches shape the run:
 
 - `rx3.cmd --check-only` runs the environment checks and stops.
@@ -49,6 +60,7 @@ Every phase is idempotent. Re-run `rx3.cmd` after a failure. The plan skips fini
 | Phase | Action |
 |---|---|
 | Check environment | Verifies WSL, the distribution, Windows tar, and the WSL packages. |
+| Check for an existing RX3 session | Stops when RX3 processes or the bridge port are in use. |
 | Stage WSL files | Copies the repository `wsl/` directory into `~/rx3`. |
 | Fetch rx3-handoff tooling | Clones `abuzucom/Rx3-flx4` at the pinned commit and copies `rx3-handoff/` into `~/rx3`. |
 | Acquire firmware archive | Downloads `XDJ-RX3_v120.zip` and verifies it against `firmware/firmware.sha256`. |
