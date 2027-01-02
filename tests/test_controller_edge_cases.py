@@ -35,14 +35,14 @@ class ControllerEdgeCaseTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not support analog_scale"):
                 load_profile(path, profile_root=temp_dir)
 
-    def test_missing_midi_port_has_recovery_message(self) -> None:
+    def test_missing_port_has_recovery_message(self) -> None:
         midi = Mock()
         midi.open_input.side_effect = OSError("unknown port")
         with patch("controllers.backends.midi._MIDI", midi):
             with self.assertRaisesRegex(RuntimeError, "Verify its name and device connection"):
                 MidiBackend(DEFAULT_PROFILE, port_name="Missing MIDI device")
 
-    def test_send_without_connection_raises_instead_of_dropping(self) -> None:
+    def test_send_without_connection_raises(self) -> None:
         backend = Mock(spec=ControllerBackend)
         client = BridgeClient(backend, "127.0.0.1", 4480)
         event = ButtonEvent(key=ControlKey.PLAY, op=ButtonOp.PRESS)

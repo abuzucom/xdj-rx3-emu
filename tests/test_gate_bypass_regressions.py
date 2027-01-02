@@ -72,11 +72,19 @@ class ProcessSubstitutionTest(ExpectationTable):
 
 
 class GitMetadataWriteTest(ExpectationTable):
-    """H2: shell writes to .git and policy copies route to consent."""
+    """H2: shell writes to .git and policy copies route to consent.
+
+    `.git/hooks/` belongs to the protected gate inventory. A shell write
+    there denies. The staging transaction is the only route to change it.
+    """
+
+    def test_git_hook_write_denies(self):
+        self.assert_verdicts((
+            ("echo x > .git/hooks/pre-commit", "deny"),
+        ))
 
     def test_git_and_policy_writes_ask(self):
         self.assert_verdicts((
-            ("echo x > .git/hooks/pre-commit", "ask"),
             ("tee -a .git/config", "ask"),
             ("echo x > AGENTS.md", "ask"),
         ))
@@ -113,10 +121,10 @@ class AbbreviatedOptionTest(ExpectationTable):
 
     def test_abbreviations_match_full_options(self):
         self.assert_verdicts((
-            ("git push --forc origin main", "ask"),
+            ("git push --forc origin main", "deny"),
             ("git push --del origin feat/x", "ask"),
-            ("git push --mirr origin", "ask"),
-            ("git reset --har HEAD~1", "deny"),
+            ("git push --mirr origin", "deny"),
+            ("git reset --har HEAD~1", "ask"),
             ("git commit --amen", "ask"),
             ("rm --recur -f build", "ask"),
         ))
@@ -127,14 +135,14 @@ class WindowsGitNameTest(ExpectationTable):
 
     def test_bash_normalizes_git_name(self):
         self.assert_verdicts((
-            ("git.exe reset --hard", "deny"),
-            ("Git reset --hard", "deny"),
+            ("git.exe reset --hard", "ask"),
+            ("Git reset --hard", "ask"),
         ))
 
     def test_powershell_normalizes_git_name(self):
         self.assertEqual(
             shell_verdict(POWERSHELL_HOOK, "PowerShell", "git.exe push --force"),
-            "ask")
+            "deny")
 
 
 class GitDeletionTest(ExpectationTable):
@@ -148,7 +156,7 @@ class GitDeletionTest(ExpectationTable):
             ("git branch -df feat/x", "ask"),
         ))
 
-    def test_dry_runs_and_safe_deletes_pass(self):
+    def test_safe_deletions_pass(self):
         self.assert_verdicts((
             ("git clean -n", ""),
             ("git clean -fn", ""),

@@ -8,7 +8,7 @@ boundary.
 
 - `.github/workflows/quality-review-pr.yml` mirrors the euler caller. The
   workflow triggers on completion of the `ci` workflow. The trigger runs
-  default-branch code. The review starts once the caller reaches `main`.
+  default branch code. The review starts once the caller reaches `main`.
 - The `review` job calls `quality-review.yml` and loads `QUALITY.md` from
   `abuzucom/euler` at commit `b23947068a328c19215f8ade3db7bd2b4bcb05cc`.
   The `uses:` pin and `quality_ref` name the same commit.

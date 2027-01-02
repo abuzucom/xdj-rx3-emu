@@ -13,7 +13,7 @@ INTEGRITY_WORKFLOW = ROOT / ".github" / "workflows" / "gate-integrity.yml"
 class AdvisoryWorkflowTest(unittest.TestCase):
     """Workflow source keeps untrusted metadata outside shell text."""
 
-    def test_sync_workflow_runs_pull_request_checker(self):
+    def test_sync_workflow_pr_checker(self):
         text = SYNC_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("python scripts/check_pull_request_message.py", text)
         self.assertIn("if: github.event_name == 'pull_request'", text)
@@ -21,20 +21,22 @@ class AdvisoryWorkflowTest(unittest.TestCase):
         self.assertNotIn("github.event.pull_request.body", text)
 
     def test_sync_workflow_runs_authorship_checkers(self):
-        # The reusable workflow's pr-checks job is skipped on every event
-        # this repository fires, so these checkers need a live home here.
+        # The reusable pr-checks job runs the banned-agent, identity, and
+        # attribution checkers on drafts too. This workflow keeps the
+        # commit-range external reference check.
         text = SYNC_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("python scripts/check_banned_agents.py", text)
-        self.assertIn("python scripts/check_git_identity.py", text)
-        self.assertIn("python scripts/check_commit_attribution.py", text)
-        self.assertIn("GH_TOKEN", text)
+        self.assertIn("python scripts/check_external_pr_refs.py", text)
         self.assertIn("fetch-depth: 0", text)
         self.assertIn("PR_BASE_SHA", text)
         self.assertIn("PR_HEAD_SHA", text)
 
     def test_reusable_workflow_avoids_ref_interpolation(self):
         text = REUSABLE_WORKFLOW.read_text(encoding="utf-8")
-        run_blocks = re.findall(r"run:\s*[|>-]?\s*\n((?:\s{10,}.*\n)+)", text)
+        # Match block lines that are blank or hold content indented ten or more spaces or tabs.
+        # The two line forms share no input, which bounds backtracking on a failed match.
+        run_blocks = re.findall(
+            r"run:[ \t]*[|>-]?[ \t]*\n((?:[ \t]*\n|[ \t]{10,}[^ \t\n][^\n]*\n)+)", text)
+        self.assertTrue(run_blocks)
         combined = "\n".join(run_blocks)
         self.assertNotIn("github.event.pull_request.base.ref", combined)
         self.assertNotIn("github.event.pull_request.head.sha", combined)
@@ -51,7 +53,7 @@ class AdvisoryWorkflowTest(unittest.TestCase):
                 text.count("persist-credentials: false"),
             )
 
-    def test_changelog_range_jobs_fetch_full_history(self):
+    def test_changelog_jobs_full_history(self):
         workflow_jobs = (
             (SYNC_WORKFLOW, "check-sync"),
             (REUSABLE_WORKFLOW, "static-checks"),
@@ -68,7 +70,7 @@ class AdvisoryWorkflowTest(unittest.TestCase):
             self.assertIn("python scripts/check_gate_adoption.py", text)
             self.assertIn("python scripts/check_hook_launchers.py", text)
 
-    def test_integrity_workflow_uses_trusted_base_code(self):
+    def test_integrity_workflow_base_code(self):
         text = INTEGRITY_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("pull_request", text)
         self.assertNotIn("pull_request_target", text)

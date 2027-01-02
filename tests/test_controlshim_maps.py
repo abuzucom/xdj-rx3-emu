@@ -6,7 +6,7 @@ from wsl.patch_controlshim import adapt_control_source
 
 
 class ControlShimMapsTest(unittest.TestCase):
-    def test_guest_map_path_replaces_only_exact_literal(self) -> None:
+    def test_map_path_replaces_exact_literal(self) -> None:
         source = 'int fd=open("/hostproc/self/maps",O_RDONLY);\n'
         self.assertEqual(adapt_control_source(source), 'int fd=open("/proc/self/maps",O_RDONLY);\n')
 

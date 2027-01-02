@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """Gate destructive PowerShell commands via a PreToolUse hook.
 
-Not part of AGENTS.md, which stays tool-agnostic and is synced to non-Claude
-tools verbatim. This is a Claude-Code-specific hook under hooks/, wired via
+Not part of AGENTS.md. AGENTS.md stays independent of any one tool.
+Synchronization copies it unchanged to non-Claude tools. This is a Claude-Code-specific hook under hooks/, wired via
 `.claude/settings.json` (live in this repo) or
 hooks/claude-code-settings.example.json (for adopting repos). It reads the
 PreToolUse JSON payload from stdin and checks only PowerShell tool calls.
 
-Every decision comes from hooks/_gate_core.py, which
-hooks/block_destructive_bash.py also imports. Only the parsing is
+Every decision comes from hooks/_gate_core.py.
+hooks/block_destructive_bash.py also imports that module. Only the parsing is
 shell-specific: statement boundaries, the call operator and the cmdlets that
 run another command, PowerShell's redirection forms, and `Remove-Item` with
 its aliases and prefix-abbreviated parameters. A verdict reached here is the
 verdict the Bash gate reaches for the equivalent command, by construction
-rather than by promise, and tests/test_gate_parity.py asserts it.
+instead of by promise, and tests/test_gate_parity.py asserts it.
 
 Verified against synthetic payloads only. It has not been exercised against a
 live PowerShell tool call.
@@ -28,33 +28,49 @@ function, a module, or a variable holding a cmdlet name is invisible.
 Repository writers can alter this hook or its settings. Tamper resistance
 requires controls outside the writable repository.
 """
-import functools
-import json
 import os
-import shlex
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# Python puts the script directory first on sys.path. A hooks/ file named like a
+# standard library module would then replace that module in this gate. The
+# interpreter loads os and sys during startup, so these two imports skip hooks/.
+_HOOKS_DIRECTORY = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:] = [entry for entry in sys.path
+               if os.path.realpath(entry or os.curdir) != _HOOKS_DIRECTORY]
+sys.path.append(_HOOKS_DIRECTORY)
+
+import functools
+import json
+import shlex
 
 _CWD = [""]
+# The payload permission mode for the current call. Plan mode denies git writes.
+_MODE = [""]
 GATE = "block_destructive_powershell.py"
+POLICY_DENIAL_EXIT_CODE = 2
+BRACED_ENVIRONMENT_PREFIX = "${env:"
+VARIABLE_ENVIRONMENT_PREFIX = "$env:"
+DRIVE_ENVIRONMENT_PREFIX = "env:"
 
 try:
     import _gate_core as core
-except ImportError as error:  # pragma: no cover
-    # The adoption test exercises this import failure.
+except (ImportError, SyntaxError) as error:
+    # The adoption test exercises this import failure. Conflict markers in a
+    # shared module raise SyntaxError, which denies the same way.
     # Fail closed. Claude Code treats any non-zero exit other than 2 as a
     # non-blocking error, so an unhandled ImportError would wave the command
     # through in exactly the repos that installed this gate.
     _REASON = (f"hooks/_gate_core.py could not be imported ({error}), so the "
-               "gate cannot clear this command")
+               "gate cannot clear this command. Stop. Report this denial to "
+               "the active human. Do not retry a variant or propose a gate "
+               "change.")
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
         "permissionDecisionReason": _REASON,
     }}))
     print(_REASON, file=sys.stderr)
-    sys.exit(2)
+    sys.exit(POLICY_DENIAL_EXIT_CODE)
 
 GATED_KEYWORDS = core.gated_keywords() + tuple(core.DELETE_PROGRAMS)
 # A subexpression puts a command where an argument goes, the mirror of
@@ -71,11 +87,11 @@ WRAPPERS = frozenset({"&", "start-process", "invoke-expression", "iex",
 INTERPRETERS = core.SHELL_INTERPRETERS
 REDIRECTIONS = frozenset({">", ">>", "2>", "2>>", "*>", "*>>", "3>", "4>",
                           "5>", "6>"})
-# Start-Process hands its target a plain argument list rather than a command
+# Start-Process hands its target a plain argument list instead of a command
 # string, so the payload has to be read as arguments to that program.
 ARGUMENT_LIST_FLAGS = frozenset(
-    [f"-{'argumentlist'[:n]}" for n in range(1, 13)] + ["-args"])
-FILE_PATH_FLAGS = frozenset(f"-{'filepath'[:n]}" for n in range(2, 9))
+    [f"-{'argumentlist'[:n]}" for n in range(1, len("argumentlist") + 1)] + ["-args"])
+FILE_PATH_FLAGS = frozenset(f"-{'filepath'[:n]}" for n in range(2, len("filepath") + 1))
 SCRIPT_BLOCK_DELIMITERS = "{}"
 MAX_WRAPPER_DEPTH = core.MAX_COMMAND_DEPTH
 
@@ -136,7 +152,7 @@ def _argument_list_verdict(program: str, rest: list, depth: int) -> tuple:
     return _interpreter_verdict(program, nested, depth + 1)
 
 
-def _payload_verdict(flag: str, rest: list, depth: int) -> tuple:
+def _payload_verdict(rest: list) -> tuple:
     """Return the verdict for a command string handed to an interpreter."""
     if not rest:
         return "deny", "a shell command-string flag has no payload"
@@ -146,8 +162,8 @@ def _payload_verdict(flag: str, rest: list, depth: int) -> tuple:
 def _interpreter_verdict(program: str, args: list, depth: int = 0) -> tuple:
     """Return (decision, reason) for an interpreter handed a command.
 
-    `depth` bounds the re-entry below, which follows one interpreter into
-    the arguments another handed it. A hostile command can nest launches
+    `depth` bounds the nested scan below. The nested scan follows one interpreter
+    into the arguments another handed it. A hostile command can nest launches
     without limit; the gate reads a fixed number and then denies.
     """
     if depth >= MAX_WRAPPER_DEPTH:
@@ -163,7 +179,7 @@ def _interpreter_verdict(program: str, args: list, depth: int = 0) -> tuple:
         if lowered in ARGUMENT_LIST_FLAGS:
             return _argument_list_verdict(program, args[index + 1:], depth)
         if core.is_shell_payload_flag(token):
-            return _payload_verdict(lowered, args[index + 1:], depth)
+            return _payload_verdict(args[index + 1:])
     return "", ""
 
 
@@ -189,7 +205,7 @@ def _strip_wrappers(tokens: list) -> list:
 def _statement_verdict(tokens: list, depth: int) -> tuple:
     """Return (decision, reason) for one PowerShell statement."""
     privileged = core.privilege_verdict(tokens)
-    environment = _environment_assignment_verdict(tokens)
+    environment = core.plan_mode_harden(_MODE[0], _environment_assignment_verdict(tokens))
     redirects = _redirect_targets(tokens)
     return core.strongest(
         environment,
@@ -208,6 +224,8 @@ def _environment_assignment_verdict(tokens: list) -> tuple:
             name = _environment_reference_name(token)
             if name:
                 break
+    if core.alters_program_lookup(name):
+        return "ask", f"assigning $env:{core.sanitize(name)} {core.LOOKUP_EXPORT_REASON}"
     if not core.is_relevant_git_environment(name):
         return "", ""
     return "ask", (f"assigning $env:{core.sanitize(name)} changes how a later "
@@ -218,20 +236,21 @@ def _environment_reference_name(value: str) -> str:
     """Return an environment provider variable name from PowerShell syntax."""
     candidate = value.strip().strip('"').strip("'")
     lowered = candidate.lower()
-    if lowered.startswith("${env:") and "}" in candidate:
-        return candidate[6:candidate.index("}")].lstrip("\\/").upper()
-    if lowered.startswith("$env:"):
-        return candidate[5:].lstrip("\\/").upper()
-    if lowered.startswith("env:"):
-        return candidate[4:].lstrip("\\/").upper()
+    if lowered.startswith(BRACED_ENVIRONMENT_PREFIX) and "}" in candidate:
+        return candidate[len(BRACED_ENVIRONMENT_PREFIX):candidate.index("}")].lstrip("\\/").upper()
+    if lowered.startswith(VARIABLE_ENVIRONMENT_PREFIX):
+        return candidate[len(VARIABLE_ENVIRONMENT_PREFIX):].lstrip("\\/").upper()
+    if lowered.startswith(DRIVE_ENVIRONMENT_PREFIX):
+        return candidate[len(DRIVE_ENVIRONMENT_PREFIX):].lstrip("\\/").upper()
     return ""
 
 
 def _named_program_verdict(program: str, args: list, depth: int) -> tuple:
     """Return the verdict for a cmdlet read by name, or None.
 
-    None means the name is not one of the three the gate reads whole, so
-    the caller runs it past every other check instead.
+    The gate reads five kinds whole: prohibited programs, curl transfers,
+    interpreters, delete programs, and git. None means the name is none of
+    them, so the caller runs it past every other check instead.
     """
     prohibited = core.prohibited_command_verdict(program, args)
     if prohibited[0]:
@@ -244,7 +263,8 @@ def _named_program_verdict(program: str, args: list, depth: int) -> tuple:
     if program in core.DELETE_PROGRAMS:
         return core.any_delete_verdict(program, args)
     if core.normalize_windows_command_name(program) == "git":
-        return core.git_verdict(args, _CWD[0])
+        return core.plan_mode_git_verdict(
+            _MODE[0], args, _CWD[0], None, core.git_verdict(args, _CWD[0]))
     return None
 
 
@@ -272,8 +292,6 @@ def _program_verdict(tokens: list, redirects: list, depth: int) -> tuple:
     )
     policy = core.strongest(
         policy, core.cloudflare_pages_verdict(program, args, _CWD[0]))
-    if policy[0] == "deny":
-        return policy
     named = _named_program_verdict(program, args, depth)
     if named is not None:
         return core.strongest(policy, named)
@@ -316,6 +334,7 @@ def classify(command, depth: int = 0) -> tuple:
 
 def main() -> int:
     """Classify one PowerShell tool call, denying on any unexpected error."""
+    core.reset_invocation_caches()
     return core.run_fail_closed(_run, functools.partial(core.emit, GATE, "deny"))
 
 
@@ -331,6 +350,7 @@ def _run() -> int:
         return core.emit(GATE, "deny", "the tool input is malformed, so the "
                                        "gate cannot read this command")
     _CWD[0] = core.project_dir(payload)
+    _MODE[0] = core.require_str(payload.get("permission_mode", "")) or ""
     command = core.require_str(tool_input.get("command", ""))
     if command is None:
         return core.emit(GATE, "deny", "the command field is not a string, so "

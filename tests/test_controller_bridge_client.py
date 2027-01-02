@@ -32,7 +32,7 @@ class _OneShotBackend(ControllerBackend):
 class BridgeClientTest(unittest.TestCase):
     """Cover TCP bridge forwarding for controller events."""
 
-    def test_client_forwards_button_event_to_bridge(self) -> None:
+    def test_client_forwards_button_event(self) -> None:
         received: list[tuple[int, bytes]] = []
         port_holder: list[int] = []
 

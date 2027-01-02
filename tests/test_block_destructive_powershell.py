@@ -21,6 +21,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK_PATH = REPO_ROOT / "hooks" / "block_destructive_powershell.py"
 BLOCKING_EXIT_CODE = 2
+NUMERIC_COMMAND_VALUE = 5
+# The second byte opens a UTF-16 surrogate pair that the payload never completes.
+UNPAIRED_SURROGATE_BYTES = bytes((0, 216))
+# The nesting exceeds the depth that the hook decodes.
+EXCESSIVE_ENCODING_DEPTH = 6
 _HOOK_WORKER = None
 
 
@@ -94,7 +99,7 @@ class StatementBoundaryTest(unittest.TestCase):
         ("Remove-Item -Recurse C:\\work\\build > log.txt", "ask"),
     )
 
-    def test_statements_after_a_separator_are_classified(self):
+    def test_post_separator_statements_classified(self):
         for command, expected in self.CASES:
             with self.subTest(command=command):
                 _, decision = run_hook(command)
@@ -130,7 +135,7 @@ class EncodedCommandTest(unittest.TestCase):
         "-encodedcommand",
     )
 
-    def test_every_supported_spelling_classifies_destructive_payloads(self):
+    def test_supported_spellings_classify_payloads(self):
         payload = encoded("Remove-Item -Recurse C:\\work\\build")
         for program in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):
             for flag in self.FLAGS:
@@ -145,7 +150,7 @@ class EncodedCommandTest(unittest.TestCase):
                 self.assertEqual(decision, "deny")
 
     def test_malformed_encoded_payloads_deny(self):
-        invalid_utf16 = base64.b64encode(bytes((0, 216))).decode("ascii")
+        invalid_utf16 = base64.b64encode(UNPAIRED_SURROGATE_BYTES).decode("ascii")
         malformed = (
             "pwsh -enc",
             "pwsh -enc !!!",
@@ -160,17 +165,17 @@ class EncodedCommandTest(unittest.TestCase):
 
     def test_encoded_recursion_exhaustion_denies(self):
         command = "Get-ChildItem"
-        for _ in range(6):
+        for _ in range(EXCESSIVE_ENCODING_DEPTH):
             command = f"pwsh -enc {encoded(command)}"
         code, decision = run_hook(command)
         self.assertEqual(code, BLOCKING_EXIT_CODE)
         self.assertEqual(decision, "deny")
 
-    def test_e_is_not_encoded_command_for_an_unrelated_interpreter(self):
+    def test_e_flag_other_interpreter(self):
         _, decision = run_hook("python -e not-base64")
         self.assertEqual(decision, "")
 
-    def test_command_flag_without_payload_still_denies(self):
+    def test_command_flag_without_payload(self):
         _, decision = run_hook("pwsh -Command")
         self.assertEqual(decision, "deny")
 
@@ -423,12 +428,12 @@ class PowerShellPolicyTest(unittest.TestCase):
                 with self.subTest(program=program, operands=operands):
                     self.assertEqual(run_hook(command)[1], "deny")
 
-    def test_remote_command_paths_ignore_fixture_names(self):
+    def test_remote_paths_ignore_fixtures(self):
         for command in self.REMOTE_COMMAND_PATHS:
             with self.subTest(command=command):
                 self.assertEqual(run_hook(command)[1], "deny")
 
-    def test_transfer_rules_ignore_sources_and_endpoints(self):
+    def test_transfer_rules_ignore_endpoints(self):
         for command in self.TRANSFER_CASES:
             with self.subTest(command=command):
                 self.assertEqual(run_hook(command)[1], "deny")
@@ -438,7 +443,7 @@ class PowerShellPolicyTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(run_hook(command)[1], "deny")
 
-    def test_web_transfer_rules_ignore_fixture_endpoints(self):
+    def test_web_transfer_ignores_endpoints(self):
         for command in self.WEB_TRANSFER_CASES:
             with self.subTest(command=command):
                 self.assertEqual(run_hook(command)[1], "deny")
@@ -448,12 +453,12 @@ class PowerShellPolicyTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(run_hook(command)[1], "ask")
 
-    def test_archive_policy_does_not_depend_on_example_filenames(self):
+    def test_archive_policy_ignores_filenames(self):
         for command in self.ARCHIVE_CASES:
             with self.subTest(command=command):
                 self.assertEqual(run_hook(command)[1], "ask")
 
-    def test_file_policy_uses_operation_and_path_properties(self):
+    def test_file_policy_properties(self):
         for command, expected in self.FILE_NAME_CASES:
             with self.subTest(command=command):
                 self.assertEqual(run_hook(command)[1], expected)
@@ -468,16 +473,16 @@ class GitDelegationTest(unittest.TestCase):
     """git decisions come from the shared core, so both shells agree."""
 
     CASES = (
-        ("git push --force", "ask"),
-        ("git reset --hard", "deny"),
-        ("git push --force-with-lease", "ask"),
+        ("git push --force", "deny"),
+        ("git reset --hard", "ask"),
+        ("git push --force-with-lease", "deny"),
         ("git push origin :main", "ask"),
         ("git commit --amend", "ask"),
         ("git status", ""),
         ("git push origin feat/x", ""),
     )
 
-    def test_git_commands_match_the_bash_gate(self):
+    def test_git_matches_bash_gate(self):
         for command, expected in self.CASES:
             with self.subTest(command=command):
                 _, decision = run_hook(command)
@@ -487,59 +492,69 @@ class GitDelegationTest(unittest.TestCase):
 class TestWriteTest(unittest.TestCase):
     """A redirect into a test file is an edit no Edit matcher sees."""
 
-    def test_redirect_into_a_test_file_gates(self):
+    def test_test_file_redirect_gates(self):
         _, decision = run_hook("Write-Output x > tests/test_auth.py")
         self.assertEqual(decision, "ask")
 
-    def test_redirect_into_a_source_file_passes(self):
+    def test_source_file_redirect_passes(self):
         _, decision = run_hook("Write-Output x > src/app.js")
         self.assertEqual(decision, "")
 
     def test_gate_file_writes_ask(self):
         commands = (
-            "Write-Output x > hooks/new.py",
             "Write-Output x > scripts/check_branch_name.py",
-            "Set-Content hooks/new.py x",
-            "Add-Content .claude/settings.json x",
             "Set-Content scripts/check_git_identity.py x",
-            "Copy-Item source.py hooks/new.py",
             "Move-Item source.py .claude/new.json",
-            "Out-File .claude/settings.json -InputObject x",
         )
         for command in commands:
             with self.subTest(command=command):
                 _, decision = run_hook(command)
                 self.assertEqual(decision, "ask")
 
-    def test_named_write_paths_gate_regardless_of_parameter_order(self):
+    def test_live_gate_writes_deny(self):
+        commands = (
+            "Write-Output x > hooks/new.py",
+            "Set-Content hooks/new.py x",
+            "Add-Content .claude/settings.json x",
+            "Copy-Item source.py hooks/new.py",
+            "Out-File .claude/settings.json -InputObject x",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                _, decision = run_hook(command)
+                self.assertEqual(decision, "deny")
+
+    def test_named_write_paths_gate(self):
+        self.assertEqual(run_hook(
+            "Move-Item -Destination .claude/new.json -LiteralPath source.py")[1], "ask")
         commands = (
             "Set-Content -Value x -Path hooks/new.py",
             "Add-Content -Value x -LiteralPath .claude/settings.json",
             "Out-File -InputObject x -FilePath hooks/new.py",
             "Copy-Item -Destination hooks/new.py -Path source.py",
-            "Move-Item -Destination .claude/new.json -LiteralPath source.py",
             "sc -Value x -Path hooks/new.py",
             "cpi -Destination hooks/new.py -Path source.py",
         )
         for command in commands:
             with self.subTest(command=command):
-                self.assertEqual(run_hook(command)[1], "ask")
+                self.assertEqual(run_hook(command)[1], "deny")
 
-    def test_abbreviated_write_parameters_gate_regardless_of_order(self):
+    def test_abbreviated_write_parameters_gate(self):
+        self.assertEqual(run_hook(
+            "Move-Item -Des .claude/new.json -L source.py")[1], "ask")
         commands = (
             "Set-Content -Va x -Pat hooks/new.py",
             "Add-Content -Va x -L .claude/settings.json",
             "Out-File -Inp x -Fi hooks/new.py",
             "Copy-Item -Des hooks/new.py -Pat source.py",
-            "Move-Item -Des .claude/new.json -L source.py",
             "sc -Va x -Pat hooks/new.py",
             "cpi -Des hooks/new.py -Pat source.py",
         )
         for command in commands:
             with self.subTest(command=command):
-                self.assertEqual(run_hook(command)[1], "ask")
+                self.assertEqual(run_hook(command)[1], "deny")
 
-    def test_linked_directory_into_hooks_is_gated(self):
+    def test_hooks_directory_link_gated(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             hooks = root / "hooks"
@@ -551,7 +566,7 @@ class TestWriteTest(unittest.TestCase):
                 self.skipTest(f"this platform cannot create directory links: {error}")
             decision = run_hook(
                 "Set-Content -Va x -Pat linked/new.py", cwd=directory)[1]
-        self.assertEqual(decision, "ask")
+        self.assertEqual(decision, "deny")
 
 
 class GitEnvironmentTest(unittest.TestCase):
@@ -570,7 +585,7 @@ class GitEnvironmentTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(run_hook(command)[1], "ask")
 
-    def test_provider_and_braced_environment_assignments_are_gated(self):
+    def test_provider_braced_env_gated(self):
         commands = (
             "${env:GIT_PAGER}='/tmp/evil'; git status",
             "Set-Item Env:GIT_EXTERNAL_DIFF /tmp/evil; git diff",
@@ -595,7 +610,7 @@ class FailClosedTest(unittest.TestCase):
                 self.assertEqual(decision, "deny")
 
     def test_non_string_command_denies(self):
-        for value in (None, 5, ["Remove-Item"], {"a": 1}):
+        for value in (None, NUMERIC_COMMAND_VALUE, ["Remove-Item"], {"a": 1}):
             with self.subTest(value=value):
                 code, decision = run_hook(value)
                 self.assertEqual(code, BLOCKING_EXIT_CODE)
@@ -628,7 +643,7 @@ if __name__ == "__main__":
 class CorpusTest(unittest.TestCase):
     """Every known PowerShell bypass reaches the verdict the corpus records."""
 
-    def test_every_corpus_row_reaches_its_verdict(self):
+    def test_corpus_verdicts(self):
         for command, expected, why in gate_corpus.POWERSHELL_CASES:
             with self.subTest(command=command, why=why):
                 _, decision = run_hook(command)

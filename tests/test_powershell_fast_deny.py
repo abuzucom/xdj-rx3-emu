@@ -12,7 +12,7 @@ from hooks import block_destructive_powershell
 class PowerShellFastDenyTest(unittest.TestCase):
     """Ensure an existing deny skips redundant infrastructure path lookup."""
 
-    def test_unc_file_write_keeps_deny_without_filesystem_resolution(self) -> None:
+    def test_unc_file_write_denies_early(self) -> None:
         with patch.object(
             _gate_core,
             "infrastructure_path_verdict",
@@ -29,12 +29,16 @@ class PowerShellFastDenyTest(unittest.TestCase):
 class UncInfrastructurePathTest(unittest.TestCase):
     """Use lexical path checks for remote shares."""
 
-    def test_unc_write_target_skips_repository_path_resolution(self) -> None:
-        with patch.object(
-            _gate_core.os.path,
-            "realpath",
-            side_effect=AssertionError("UNC writes must not resolve network shares"),
-        ):
+    def test_unc_target_skips_path_resolution(self) -> None:
+        # The gate resolves the local command directory. Only the share stays unresolved.
+        resolve_local_path = _gate_core.os.path.realpath
+
+        def reject_network_path(path: str, **options: bool) -> str:
+            if _gate_core.is_unc_path(str(path)):
+                raise AssertionError("UNC writes must not resolve network shares")
+            return resolve_local_path(path, **options)
+
+        with patch.object(_gate_core.os.path, "realpath", side_effect=reject_network_path):
             protected = _gate_core._protected_path(
                 r"\\server\share\ordinary.txt", r"C:\repo"
             )
@@ -65,7 +69,7 @@ class UncInfrastructurePathTest(unittest.TestCase):
 
         self.assertTrue(protected)
 
-    def test_unknown_unc_manifest_fails_closed_without_reading_share(self) -> None:
+    def test_unknown_unc_manifest_fails_closed(self) -> None:
         with patch.object(
             _gate_core,
             "_infrastructure_manifest_text",

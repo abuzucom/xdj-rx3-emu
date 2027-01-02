@@ -236,7 +236,7 @@ class SmokeTestBridgeProtocolTest(unittest.TestCase):
                 acquire_firmware(fw_dir, expected_sha256=expected_hash, allow_download=True)
             self.assertIn("mismatch", str(ctx.exception).lower())
 
-    def test_acquire_firmware_missing_and_download_disallowed(self) -> None:
+    def test_missing_firmware_without_download(self) -> None:
         """Verify acquire_firmware raises FileNotFoundError when allow_download is False."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             fw_dir = Path(tmp_dir)
@@ -274,7 +274,7 @@ class SmokeTestBridgeProtocolTest(unittest.TestCase):
                 self.assertIn("exceeded maximum allowed limit", str(ctx.exception))
                 self.assertFalse(tmp_file.exists())
 
-    def test_prepare_firmware_rejects_parent_dir_traversal(self) -> None:
+    def test_prepare_firmware_rejects_parent_traversal(self) -> None:
         """Verify prepare_firmware rejects zip entries with relative traversal in name."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)

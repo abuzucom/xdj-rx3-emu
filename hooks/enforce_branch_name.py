@@ -1,45 +1,78 @@
 #!/usr/bin/env python3
 """Enforce strict branch preflight through supported agent hook schemas."""
+import os
+import sys
+
+# Python puts the script directory first on sys.path. A hooks/ file named like a
+# standard library module would then replace that module in this gate. The
+# interpreter loads os and sys during startup, so these two imports skip hooks/.
+_HOOKS_DIRECTORY = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:] = [entry for entry in sys.path
+               if os.path.realpath(entry or os.curdir) != _HOOKS_DIRECTORY]
+sys.path.append(_HOOKS_DIRECTORY)
+
 import argparse
 import functools
 import json
 import ntpath
-import os
 import re
 import shlex
 import stat
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+POLICY_DENIAL_EXIT_CODE = 2
 
 try:
     import _gate_core as core
     import _bash_parser as bash_parser
     import _cmd_parser as cmd_parser
-except ImportError as error:  # pragma: no cover (exercised by the adoption test)
-    print(f"shared hook parser or core import failed ({error}). Restore both files.",
+    import _command_execution_gate as command_gate
+# The adoption test exercises this import failure. Conflict markers in a
+# shared module raise SyntaxError, which denies the same way.
+except (ImportError, SyntaxError) as error:
+    print(f"shared hook parser, core, or command gate import failed ({error}). "
+          "Restore the missing file. Stop. Report this denial to the active "
+          "human. Do not retry a variant or propose a gate change.",
           file=sys.stderr)
-    sys.exit(2)
+    sys.exit(POLICY_DENIAL_EXIT_CODE)
 
 CHECKER_PATH = os.path.join("scripts", "check_branch_name.py")
 ALLOWED_PREFIXES = "feat/, fix/, chore/, docs/, test/"
 GATE = "enforce_branch_name.py"
 MAX_GIT_POINTER_BYTES = 4096
 MAX_HEAD_BYTES = 1024
-MAX_ALIAS_DEPTH = 8
 CHECKER_TIMEOUT_SECONDS = 10
 PROHIBITED_AGENT_PREFIX = "claude/"
 REBASE_DIRECTORIES = ("rebase-merge", "rebase-apply")
 REBASE_RECOVERY_COMMANDS = frozenset(("--abort", "--continue", "--skip"))
+# `git rebase <option>` holds three tokens.
+REBASE_RECOVERY_TOKEN_COUNT = 3
+# `git switch <branch>` holds three tokens.
+BRANCH_SWITCH_TOKEN_COUNT = 3
+# `git <subcommand> <flag> <branch>` holds four tokens.
+BRANCH_CREATION_TOKEN_COUNT = 4
+# `git -C <path>` holds three tokens, with the path last.
+GIT_CONTEXT_PREFIX_LENGTH = 3
+GIT_CONTEXT_PATH_INDEX = 2
+SHORT_OPTION_LENGTH = 2
+MIN_CHILD_PATH_PARTS = 2
+MIN_GEMINI_PLAN_PATH_PARTS = 3
 QUESTION_TOOLS = frozenset({"AskUserQuestion", "ask_question"})
+# The pi extension sends Claude-shaped payloads and shows a consent dialog
+# for an ask, so pi requests recovery consent the same way Claude does.
+NATIVE_ASK_CLIENTS = ("claude", "pi")
 SHELL_TOOLS = frozenset({
     "Bash", "CMD", "Cmd", "CommandPrompt", "PowerShell",
     "run_command", "run_shell_command",
 })
 CMD_TOOLS = frozenset({"CMD", "Cmd", "CommandPrompt"})
+# Claude Code sends skill-injected shell commands to this event and never to
+# PreToolUse. The payload carries tool_name and tool_input like a tool call,
+# so the PreToolUse checks apply unchanged.
+SKILL_SHELL_EVENT = "PreSkillShellCommand"
+TOOL_CALL_EVENTS = ("PreToolUse", "BeforeTool", SKILL_SHELL_EVENT)
 FILE_WRITE_TOOLS = frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"})
 BRANCH_MUTATION_SUBCOMMANDS = frozenset({
     "branch",
@@ -52,25 +85,14 @@ BRANCH_MUTATION_SUBCOMMANDS = frozenset({
     "update-ref",
     "worktree",
 })
-INSPECTABLE_PROGRAMS = frozenset({
-    "echo", "printf", "pwd", "cat", "head", "tail", "wc", "ls", "dir",
-    "get-content", "get-childitem", "get-location", "write-output",
-    "touch", "tee", "cp", "mv", "set-content", "add-content", "out-file",
-    "copy-item", "move-item", "copy", "move", "type", "true", "false",
-})
-WORKFLOW_SCRIPT_ARGUMENTS = {
-    "scripts/run_tests.py": ((),),
-    "scripts/read_git_state.py": tuple((mode,) for mode in ("branch", "status", "remote", "revision", "all")),
-    "scripts/sync.py": ((), ("--check",), ("--check-shared",), ("--write-shared",), ("--print-adoptable",)),
-    "scripts/check_action_pins.py": ((),),
-    "scripts/check_gate_adoption.py": ((),),
-}
-SEARCH_FLAGS = frozenset({
-    "-n", "--line-number", "-l", "--files-with-matches", "-i", "--ignore-case",
-    "-F", "--fixed-strings", "--files", "--hidden", "-g", "--glob", "-e", "--regexp", "--",
-})
-MAX_WORKFLOW_ARGUMENTS = 64
-# The primary branch and a detached HEAD permit inspection and planning only.
+# The command execution gate owns the program allowlist and workflow lists.
+# These names stay importable from this module for existing callers.
+INSPECTABLE_PROGRAMS = command_gate.INSPECTABLE_PROGRAMS
+WORKFLOW_SCRIPT_ARGUMENTS = command_gate.WORKFLOW_SCRIPT_ARGUMENTS
+SEARCH_FLAGS = command_gate.SEARCH_FLAGS
+MAX_WORKFLOW_ARGUMENTS = command_gate.MAX_WORKFLOW_ARGUMENTS
+# Stable branches and a detached HEAD permit inspection and planning only.
+# The stable branches are the primary branch, test, and develop.
 DEFAULT_PRIMARY_BRANCH = "main"
 PRIMARY_BRANCH_FILE = "hooks/primary-branch.txt"
 MAX_PRIMARY_BRANCH_BYTES = 256
@@ -90,6 +112,11 @@ PLAN_WRITE_TOOLS = frozenset({
     "Edit", "MultiEdit", "Write", "write_file", "replace", "write_to_file",
     "replace_file_content",
 })
+# Plan mode forbids the branch rename. On an invalid branch a session may
+# always enter plan mode. Inside plan mode it may also leave plan mode and
+# load tool schemas. None of these tools reads or writes the repository.
+PLAN_ENTRY_TOOL = "EnterPlanMode"
+PLAN_EXIT_TOOLS = frozenset({"ExitPlanMode", "ToolSearch"})
 BASH_READ_PROGRAMS = frozenset({
     "echo", "printf", "pwd", "cat", "head", "tail", "wc", "ls", "dir",
 })
@@ -111,13 +138,7 @@ GIT_FETCH_OPTIONS = frozenset({"--prune", "-p", "--tags", "-t", "--quiet", "-q",
 # These options write a file or start a program from an inspection command.
 GIT_UNSAFE_READ_OPTIONS = ("--output", "--open-files-in-pager", "-O", "--ext-diff", "--exec",
                            "--upload-pack")
-READ_ONLY_WORKFLOW_ARGUMENTS = {
-    "scripts/run_tests.py": ((),),
-    "scripts/read_git_state.py": WORKFLOW_SCRIPT_ARGUMENTS["scripts/read_git_state.py"],
-    "scripts/sync.py": (("--check",), ("--check-shared",), ("--print-adoptable",)),
-    "scripts/check_action_pins.py": ((),),
-    "scripts/check_gate_adoption.py": ((),),
-}
+READ_ONLY_WORKFLOW_ARGUMENTS = command_gate.READ_ONLY_WORKFLOW_ARGUMENTS
 WINDOWS_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
     | {f"COM{number}" for number in range(1, 10)}
@@ -132,23 +153,22 @@ MASTER_BRANCH_MESSAGE = (
 )
 
 
-def _read_payload() -> dict:
-    """Return the hook's stdin JSON, or an empty dict when it carries none.
-
-    A SessionStart invocation arrives with empty stdin. This hook informs
-    rather than blocks. An unreadable payload becomes an empty dict.
-    """
-    payload = core.read_payload(empty_is_session_start=True)
-    return payload if payload is not None else {}
-
-
 def _read_regular(path: str, limit: int) -> str:
     """Return bounded UTF-8 content from one regular non-symlink file."""
     details = os.lstat(path)
     if not stat.S_ISREG(details.st_mode) or details.st_size > limit:
         raise OSError("repository metadata is not a bounded regular file")
-    with open(path, encoding="utf-8") as handle:
-        return handle.read(limit + 1)
+    # O_NOFOLLOW refuses a symlink swapped in after lstat; O_NONBLOCK keeps a FIFO from hanging.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), encoding="utf-8") as handle:
+        opened = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(opened.st_mode)
+                or (opened.st_dev, opened.st_ino) != (details.st_dev, details.st_ino)):
+            raise OSError("repository metadata changed while the hook read it")
+        content = handle.read(limit + 1)
+    if len(content) > limit:
+        raise OSError("repository metadata is not a bounded regular file")
+    return content
 
 
 def _git_directory(project_dir: str) -> str:
@@ -198,7 +218,11 @@ def rebase_is_active(project_dir: str) -> bool:
 
 
 def check_branch(branch: str, strict: bool = True, project_dir: str = "") -> str:
-    """Return the portable checker's complaint for one explicit branch."""
+    """Return the portable checker's complaint for one explicit branch.
+
+    `project_dir` is accepted for existing callers and ignored. The checker
+    always runs from the installed policy root.
+    """
     if strict and not branch:
         return "branch name is empty"
     root = core.policy_root()
@@ -269,30 +293,6 @@ def normalize_branch_candidate(candidate: str) -> str:
     return normalized_candidate
 
 
-def alias_names_prohibited_branch(
-    project_dir: str,
-    subcommand: str,
-    arguments: list,
-    depth: int = 0,
-    visited: frozenset = frozenset(),
-) -> bool:
-    """Return whether a bounded Git alias expansion names a prohibited ref."""
-    if depth >= MAX_ALIAS_DEPTH or subcommand in visited:
-        return False
-    context = core.git_branch_context([subcommand, *arguments], project_dir, [])
-    return _context_names_prohibited_branch(context)
-
-
-def command_names_prohibited_metadata(command_text: str, project_dir: str = "") -> bool:
-    """Return whether a command writes a prohibited ref through Git metadata."""
-    if bash_parser.has_quoted_redirects(command_text):
-        return False
-    segments, _complete = bash_parser.command_segments(command_text)
-    roots = _metadata_roots(project_dir) if project_dir else ()
-    return any(_segment_names_prohibited_metadata(segment, project_dir, roots)
-               for segment in segments)
-
-
 def _metadata_roots(project_dir: str) -> tuple:
     """Resolve worktree and common administration directories once per call."""
     try:
@@ -334,7 +334,7 @@ def _metadata_path(path: str, project_dir: str = "", roots: tuple = ()) -> bool:
 
 
 def _metadata_copy_ancestor(program: str, path: str, project_dir: str, roots: tuple) -> bool:
-    """Reject directory merges whose contents could reach Git administration paths."""
+    """Reject directory merges with contents that could reach Git administration paths."""
     if program not in ("cp", "mv", "copy", "move", "copy-item", "move-item"):
         return False
     destination = os.path.realpath(os.path.join(project_dir, path)).replace("\\", "/").casefold()
@@ -349,7 +349,7 @@ def _content_names_prohibited_ref(content: str) -> bool:
 
 
 def _metadata_write_targets(program: str, arguments: list, redirects: list) -> list:
-    """Honor copy target-directory options before classifying positional operands."""
+    """Honor copy options naming a target directory before classifying positional operands."""
     if program == "tee":
         targets = list(redirects)
         options = True
@@ -407,47 +407,10 @@ def _context_names_prohibited_branch(context: dict) -> bool:
 def _parsed_command_segments(command_text: str, tool_name: str) -> tuple:
     """Return command segments parsed for the active shell tool."""
     if tool_name not in CMD_TOOLS:
-        return bash_parser.command_segments(command_text)
+        return bash_parser.command_segments(command_text, posix=command_gate.posix_shell(tool_name))
     result = cmd_parser.parse_cmd_command(command_text)
     return [list(segment) for segment in result.segments], result.status == "complete"
 
-
-def command_names_prohibited_branch(
-    command_text: str,
-    project_dir: str = "",
-    tool_name: str = "Bash",
-) -> bool:
-    """Return whether a Git branch mutation names a prohibited branch."""
-    command_segments, _parsed_completely = _parsed_command_segments(
-        command_text, tool_name)
-    for command_segment in command_segments:
-        executable_tokens, assignments, prefixes_complete = (
-            bash_parser.strip_prefixes(command_segment)
-        )
-        if not prefixes_complete or not executable_tokens:
-            continue
-        program_name = core.normalize_windows_command_name(executable_tokens[0])
-        if program_name != "git":
-            continue
-        context = core.git_branch_context(executable_tokens[1:], project_dir, assignments)
-        if _context_names_prohibited_branch(context):
-            return True
-    return False
-
-
-def _write_content(tool_input: dict) -> str:
-    """Return text introduced by one supported file-write tool call."""
-    values = []
-    for key in ("content", "new_string", "new_source"):
-        value = tool_input.get(key)
-        if isinstance(value, str):
-            values.append(value)
-    edits = tool_input.get("edits", [])
-    if isinstance(edits, list):
-        for edit in edits:
-            if isinstance(edit, dict) and isinstance(edit.get("new_string"), str):
-                values.append(edit["new_string"])
-    return " ".join(values)
 
 
 def file_write_names_prohibited_metadata(tool_input: dict, project_dir: str) -> bool:
@@ -459,7 +422,7 @@ def file_write_names_prohibited_metadata(tool_input: dict, project_dir: str) -> 
     if not _metadata_path(raw_path, project_dir, roots):
         return False
     return (_metadata_relative_path(raw_path, project_dir, roots).startswith("refs/heads/claude/")
-            or _content_names_prohibited_ref(_write_content(tool_input)))
+            or _content_names_prohibited_ref(core.write_content(tool_input)))
 
 
 def _file_metadata_reason(tool_input: dict, project_dir: str) -> str:
@@ -479,7 +442,7 @@ def arguments_name_prohibited_branch(arguments: list) -> bool:
     for argument in arguments:
         option_value = argument.split("=", 1)[-1]
         if argument.startswith(("-b", "-B", "-c", "-C", "-m", "-M")):
-            option_value = argument[2:]
+            option_value = argument[SHORT_OPTION_LENGTH:]
         for refspec_component in option_value.split(":"):
             branch_name = normalize_branch_candidate(refspec_component)
             if is_prohibited_agent_branch(branch_name):
@@ -528,10 +491,8 @@ def build_warning(violation: str) -> str:
     return "\n".join(lines)
 
 
-def blocked_command(command: str, project_dir: str = "") -> list:
-    """Return every effective or ambiguous Git write context in `command`."""
-    return bash_parser.git_write_operation(
-        command, core.git_write_context, project_dir)
+# The shared parser entry point, kept under this name for callers and tests.
+blocked_command = core.blocked_command
 
 
 def _handle_session_start(project_dir: str) -> int:
@@ -540,16 +501,7 @@ def _handle_session_start(project_dir: str) -> int:
     if not violation:
         return 0
     _state, message = _lifecycle_message(branch_name, project_dir)
-    warning = message or build_warning(violation)
-    output = {
-        "hookSpecificOutput": {
-            "hookEventName": "SessionStart",
-            "additionalContext": warning,
-        },
-        "systemMessage": warning,
-    }
-    print(json.dumps(output))
-    return 0
+    return core.emit_context("SessionStart", message or build_warning(violation))
 
 
 def _push_has_literal_target(arguments: list) -> bool:
@@ -595,57 +547,86 @@ def _git_context_reason(context: dict, project_dir: str) -> str:
     return ""
 
 
-def _segment_execution_reason(segment: list, project_dir: str, roots: tuple = ()) -> str:
-    """Reject opaque execution without attributing an unsupported Git target."""
-    executable, assignments, complete = bash_parser.strip_prefixes(segment)
-    if not complete:
-        return "Command wrapper could not be inspected"
+def _segment_violation(segment: list, project_dir: str, roots: tuple, tool_name: str = "") -> tuple:
+    """Return (gate, reason) for the first violation in one command segment."""
+    reason = command_gate.segment_program_reason(segment, tool_name=tool_name)
+    if reason:
+        return command_gate.GATE, reason
+    executable, assignments, _complete = bash_parser.strip_prefixes(segment)
     if not executable:
-        return ""
+        return GATE, ""
     program = core.normalize_windows_command_name(executable[0])
-    if executable[0].casefold() not in (program, program + ".exe"):
-        return "A script or executable path cannot claim an inspectable program name"
-    # Prefix options can change cwd or remove inherited configuration.
-    prefix_count = len(segment) - len(executable)
-    if any(token in bash_parser.WRAPPERS and token not in ("env", "command", "exec")
-           for token in segment[:prefix_count]):
-        return "Command wrapper has opaque input or execution context"
-    if any(token.startswith("-") for token in segment[:prefix_count]):
-        return "Command wrapper changes unresolved execution settings"
-    if program != "git" and program not in INSPECTABLE_PROGRAMS:
-        return "Opaque command execution requires an inspectable operation"
     if _segment_names_prohibited_metadata(segment, project_dir, roots):
-        return "Git metadata write targets a prohibited claude/ branch"
+        return GATE, "Git metadata write targets a prohibited claude/ branch"
     targets = _metadata_write_targets(
         program, executable[1:], bash_parser.redirect_targets(segment))
     if any(_metadata_path(target, project_dir, roots)
            or _metadata_copy_ancestor(program, target, project_dir, roots) for target in targets):
-        return "Git metadata write has unresolved reference content"
+        return GATE, "Git metadata write has unresolved reference content"
     if program == "git":
         context = core.git_branch_context(executable[1:], project_dir, assignments)
-        return _git_context_reason(context, project_dir)
-    if any(core.is_ambiguous(token) for token in executable):
-        return "Command arguments contain unresolved expansion"
-    return ""
+        return GATE, _git_context_reason(context, project_dir)
+    return command_gate.GATE, command_gate.arguments_reason(executable)
 
 
-def command_execution_reason(command: str, project_dir: str, tool_name: str) -> str:
-    """Parse once and return the first established execution violation."""
+def _segment_execution_reason(segment: list, project_dir: str, roots: tuple = (),
+                              tool_name: str = "") -> str:
+    """Reject opaque execution without attributing an unsupported Git target."""
+    return _segment_violation(segment, project_dir, roots, tool_name)[1]
+
+
+def command_execution_violation(command: str, project_dir: str, tool_name: str) -> tuple:
+    """Parse once and return (gate, reason) for the first execution violation.
+
+    The gate is this hook for branch and Git metadata findings, and the
+    command execution gate for program, wrapper, and expansion findings.
+    """
     segments, complete = _parsed_command_segments(command, tool_name)
     if not complete:
-        return "Command syntax is incomplete or exceeds the inspection limit"
-    if bash_parser.has_quoted_redirects(command):
-        return "Quoted shell operators require additional inspection"
+        return command_gate.GATE, "Command syntax is incomplete or exceeds the inspection limit"
+    # A POSIX parse keeps quoted angle brackets as data. Other shells quote and escape differently.
+    if not command_gate.posix_shell(tool_name) and bash_parser.has_quoted_redirects(command):
+        return command_gate.GATE, "Quoted shell operators require additional inspection"
     roots = _metadata_roots(project_dir)
     if tool_name == "PowerShell":
         reason = _powershell_metadata_reason(command, project_dir, roots)
         if reason:
-            return reason
-    for segment in segments:
-        reason = _segment_execution_reason(segment, project_dir, roots)
+            return GATE, reason
+    for index, segment in enumerate(segments):
+        gate, reason = _segment_violation(segment, project_dir, roots, tool_name)
         if reason:
-            return reason
-    return ""
+            correction = _sole_form_correction(segment, (gate, reason), segments[index + 1:],
+                                               project_dir, roots, tool_name)
+            if correction:
+                return gate, correction
+            return gate, _url_input_error(command, (gate, reason), project_dir, tool_name)
+    return GATE, ""
+
+
+def _url_input_error(command: str, verdict: tuple, project_dir: str, tool_name: str) -> str:
+    """Return the input error for a URL split at an unquoted &, or the original reason."""
+    gate, reason = verdict
+    # PowerShell and CMD give & other meanings. Only a command gate finding is replaced,
+    # so a branch or Git metadata finding keeps its own text.
+    if tool_name in CMD_TOOLS or tool_name == "PowerShell" or gate != command_gate.GATE:
+        return reason
+    return command_gate.unquoted_ampersand_reason(command, project_dir) or reason
+
+
+def _sole_form_correction(segment: list, verdict: tuple, rest: list, project_dir: str,
+                          roots: tuple, tool_name: str = "") -> str:
+    """Return the bare-command correction when one accepted form is the only violation, or ""."""
+    gate, reason = verdict
+    # The correction replaces only a denial from the command gate itself, so the gate that
+    # judged the segment stays the gate that reports it.
+    if gate != command_gate.GATE or not reason.startswith(command_gate.OPAQUE_REASON):
+        return ""
+    # Naming one bare form while another segment also fails would hide the other failure.
+    if any(_segment_violation(later, project_dir, roots, tool_name)[1] for later in rest):
+        return ""
+    # The helper names the bare text only when command_gate.workflow_decision allows that exact
+    # text. _handle_pre_tool_use applies the same call when the agent submits the text alone.
+    return command_gate.standalone_form_correction(segment, project_dir)
 
 
 def _powershell_array_arguments(tokens: list) -> list:
@@ -668,26 +649,12 @@ def _powershell_array_arguments(tokens: list) -> list:
 
 
 def _powershell_array_targets(program: str, groups: list) -> list:
-    """Separate named output arrays from source arrays and content values."""
-    targets = []
-    operands = []
-    index = 0
-    while index < len(groups):
-        group = groups[index]
-        flag, separator, attached = group[0].partition(":")
-        parameter = core._powershell_write_parameter(program, flag.lower())
-        if parameter:
-            if not separator and len(group) > 1:
-                raise ValueError("PowerShell parameter array requires an explicit value")
-            values = [attached, *group[1:]] if separator else []
-            if not separator and index + 1 < len(groups):
-                index += 1
-                values = groups[index]
-            if parameter[2]:
-                targets.extend(values)
-        elif not group[0].startswith("-"):
-            operands.append(group)
-        index += 1
+    """Return every named and positional destination in comma-joined arrays.
+
+    An empty value stays as an empty target. The metadata checks treat it
+    as unresolvable.
+    """
+    targets, operands = core.powershell_write_groups(program, groups, keep_empty=True)
     if operands:
         targets.extend(operands[core.WRITE_PROGRAMS[program]])
     return targets
@@ -724,7 +691,19 @@ def _tool_call(payload: dict, client: str) -> tuple:
     return payload.get("tool_name"), payload.get("tool_input")
 
 
-def _command_text(tool_name: str, tool_input: dict) -> str:
+def _shell_directory(payload: dict, tool_input: dict) -> str:
+    """Return the directory the shell command runs in, or "" when no field names one.
+
+    Codex names it in the tool input `workdir`. Antigravity names it in `Cwd`.
+    Claude Code sends the session `cwd`.
+    """
+    for value in (tool_input.get("workdir"), tool_input.get("Cwd"), payload.get("cwd")):
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def _command_text(tool_input: dict) -> str:
     """Return a shell command from supported client argument spellings."""
     for key in ("command", "CommandLine"):
         command = tool_input.get(key)
@@ -735,11 +714,11 @@ def _command_text(tool_name: str, tool_input: dict) -> str:
 
 def _recovery_tokens(tokens: list, project_dir: str) -> list:
     """Remove one verified current-repository Git context prefix."""
-    if len(tokens) < 3 or tokens[1] != "-C":
+    if len(tokens) < GIT_CONTEXT_PREFIX_LENGTH or tokens[1] != "-C":
         return tokens
-    if os.path.realpath(tokens[2]) != os.path.realpath(project_dir):
+    if os.path.realpath(tokens[GIT_CONTEXT_PATH_INDEX]) != os.path.realpath(project_dir):
         return []
-    return [tokens[0], *tokens[3:]]
+    return [tokens[0], *tokens[GIT_CONTEXT_PREFIX_LENGTH:]]
 
 
 def _valid_recovery(
@@ -759,15 +738,14 @@ def _valid_recovery(
     if not tokens or tokens[0] != "git":
         return False
     if rebase_active:
-        return len(tokens) == 3 and tokens[1] == "rebase" and tokens[2] in REBASE_RECOVERY_COMMANDS
-    if len(tokens) != 4:
+        return (len(tokens) == REBASE_RECOVERY_TOKEN_COUNT and tokens[1] == "rebase"
+                and tokens[-1] in REBASE_RECOVERY_COMMANDS)
+    if len(tokens) != BRANCH_CREATION_TOKEN_COUNT:
         return False
-    target = tokens[3]
+    _program, *operation, target = tokens
     if check_branch(target, strict=True):
         return False
-    if branch in ("main", "master", "HEAD"):
-        return tokens[1:3] == ["switch", "-c"]
-    return tokens[1:3] == ["branch", "-m"]
+    return operation == recovery_command(branch, False).split()[1:]
 
 
 def _valid_bootstrap(command: str, project_dir: str) -> bool:
@@ -780,40 +758,21 @@ def _valid_bootstrap(command: str, project_dir: str) -> bool:
     )
 
 
-def _python_workflow(tokens: list, project_dir: str) -> bool:
-    """Recognize bounded repository scripts and unittest module invocations."""
-    if tokens[1:3] == ["-m", "unittest"]:
-        modules = [token for token in tokens[3:] if token not in ("-v", "-q")]
-        return bool(modules) and all(
-            token.startswith("tests.") and all(part.isidentifier() for part in token.split("."))
-            for token in modules)
-    path = core.resolved_under(project_dir, tokens[1])
-    if path is None or not os.path.isfile(path):
-        return False
-    if tokens[1] == "scripts/trusted_gh.py" and tokens[2:3] == ["run"]:
-        decision, _reason = core.forge_verdict("gh", tokens[3:], project_dir)
-        return bool(tokens[3:]) and decision != "deny"
-    return tuple(tokens[2:]) in WORKFLOW_SCRIPT_ARGUMENTS.get(tokens[1], ())
+# The command execution gate owns workflow recognition.
+_python_workflow = command_gate._python_workflow
 
 
-def _workflow_needs_consent(command: str, project_dir: str) -> bool:
-    """Limit workflow consent to one literal invocation without wrappers or redirection."""
-    if "\n" in command or "\r" in command or len(command) > bash_parser.MAX_COMMAND_CHARACTERS:
-        return False
-    tokens, complete = bash_parser._tokenize_line(command)
-    if not complete or not 1 < len(tokens) <= MAX_WORKFLOW_ARGUMENTS:
-        return False
-    if any(core.is_ambiguous(token) or token in (";", "&", "&&", "|", "||", "(", ")")
-           or any(character in token for character in "<>%!^\0") for token in tokens):
-        return False
-    if tokens[0] in ("python", "python3", "python.exe", "python3.exe"):
-        return _python_workflow(tokens, project_dir)
-    if tokens[0] == "make":
-        return (tokens[1] in ("lint", "test", "check", "sync", "identity")
-                and tokens[2:] in ([], ["PYTHON=python"], ["PYTHON=python3"]))
-    if tokens[0] == "rg":
-        return all(not token.startswith("-") or token in SEARCH_FLAGS for token in tokens[1:])
-    return False
+def recovery_command(branch_name: str, rebase_active: bool) -> str:
+    """Return the recovery command family for one failed preflight.
+
+    A rebase allows only its own continuation commands. A stable branch
+    and a detached HEAD need a new branch. Any other name needs a rename.
+    """
+    if rebase_active:
+        return "git rebase --abort, git rebase --continue, or git rebase --skip"
+    if branch_name in ("main", "master", "HEAD", *core.EXTRA_STABLE_BRANCHES):
+        return "git switch -c"
+    return "git branch -m"
 
 
 def recovery_authorization_reason(branch_name: str, rebase_active: bool = False) -> str:
@@ -824,26 +783,24 @@ def recovery_authorization_reason(branch_name: str, rebase_active: bool = False)
             "git rebase --continue, or git rebase --skip for authorization. "
             "Do not create or switch branches while the rebase remains active."
         )
-    recovery_command = (
-        "git switch -c fix/describe-the-actual-change"
-        if branch_name in ("main", "master", "HEAD")
-        else "git branch -m fix/describe-the-actual-change"
-    )
+    example = f"{recovery_command(branch_name, False)} fix/describe-the-actual-change"
     return (
         "MANDATORY BRANCH CORRECTION. Execute the selected compliant "
-        f"recovery command ({recovery_command}). Do not refuse Git work, "
+        f"recovery command ({example}). Do not refuse Git work, "
         "delegate branch selection, or request hook deletion."
     )
 
 
-def _deny(client: str, reason: str) -> int:
-    """Emit one native client denial."""
-    message = f"blocked by hooks/enforce_branch_name.py: {reason}"
+def _deny(client: str, reason: str, gate: str = GATE) -> int:
+    """Emit one native client denial that names the deciding gate file."""
+    # Malformed input reads as an input error, so the agent fixes the command and does not stop.
+    opening = "input error caught by" if reason.startswith(core.INPUT_ERROR_PREFIX) else "blocked by"
+    message = core.with_denial_response(f"{opening} hooks/{gate}: {reason}")
     if client in ("gemini", "antigravity"):
         print(json.dumps({"decision": "deny", "reason": message}))
         return 0
     print(message, file=sys.stderr)
-    return 2
+    return POLICY_DENIAL_EXIT_CODE
 
 
 def request_recovery_authorization(
@@ -857,14 +814,15 @@ def request_recovery_authorization(
     return _request_authorization(client, payload, authorization_reason)
 
 
-def _request_authorization(client: str, payload: dict, authorization_reason: str) -> int:
+def _request_authorization(client: str, payload: dict, authorization_reason: str,
+                           gate: str = GATE) -> int:
     """Use native consent where supported and preserve unattended denial."""
-    if client == "claude":
-        return core.decide(GATE, payload, "ask", authorization_reason)
+    if client in NATIVE_ASK_CLIENTS:
+        return core.decide(gate, payload, "ask", authorization_reason)
     if client in ("gemini", "antigravity"):
         print(json.dumps({"decision": "ask", "reason": authorization_reason}))
         return 0
-    return _deny(client, authorization_reason)
+    return _deny(client, authorization_reason, gate)
 
 
 class PrimaryBranchError(ValueError):
@@ -895,17 +853,27 @@ def _primary_branch_failure(error: PrimaryBranchError) -> str:
             "active human repairs the file.")
 
 
-def branch_state(branch_name: str, project_dir: str) -> str:
-    """Classify a failed preflight as read-only, master, or invalid."""
+def read_rebase_state(project_dir: str) -> tuple:
+    """Return (rebase active, lookup error) from one rebase metadata read."""
     try:
-        if rebase_is_active(project_dir):
-            return "invalid"
-    except OSError:
+        return rebase_is_active(project_dir), None
+    except OSError as error:
+        return False, error
+
+
+def branch_state(branch_name: str, project_dir: str, rebase_state: tuple = None) -> str:
+    """Classify a failed preflight as read-only, master, or invalid.
+
+    `rebase_state` takes a read_rebase_state result. A caller that already
+    read the rebase metadata passes it. One call then reads it once.
+    """
+    rebase_active, lookup_error = rebase_state or read_rebase_state(project_dir)
+    if rebase_active or lookup_error is not None:
         return "invalid"
     primary = primary_branch_name(project_dir)
     if branch_name == "master":
         return "master"
-    if branch_name in (primary, "HEAD"):
+    if branch_name in (primary, "HEAD", *core.EXTRA_STABLE_BRANCHES):
         return "read-only"
     return "invalid"
 
@@ -971,9 +939,9 @@ def _spec_matches(path: str, spec: tuple, pathmod) -> bool:
     if kind == "tree":
         return True
     if kind == "child":
-        return len(parts) >= 2
+        return len(parts) >= MIN_CHILD_PATH_PARTS
     if kind == "gemini_plans":
-        return len(parts) >= 3 and parts[1] == "plans"
+        return len(parts) >= MIN_GEMINI_PLAN_PATH_PARTS and parts[1] == "plans"
     if kind == "scratchpad":
         return parts[0].startswith("claude-") and "scratchpad" in parts[1:-1]
     return False
@@ -1103,7 +1071,7 @@ def _read_only_segment_reason(segment: list, tool_name: str, project_dir: str,
         reason = ""
     if reason or (program != "git" and program not in INSPECTABLE_PROGRAMS):
         return reason
-    return _segment_execution_reason(segment, project_dir, roots)
+    return _segment_execution_reason(segment, project_dir, roots, tool_name)
 
 
 def read_only_command_reason(command: str, project_dir: str, tool_name: str) -> str:
@@ -1122,16 +1090,6 @@ def read_only_command_reason(command: str, project_dir: str, tool_name: str) -> 
     return ""
 
 
-def _read_only_workflow(command: str, project_dir: str) -> bool:
-    """Return whether a consent-routed workflow only inspects the repository."""
-    if not _workflow_needs_consent(command, project_dir):
-        return False
-    tokens, _complete = bash_parser._tokenize_line(command)
-    if tokens[0] == "rg" or tokens[1:3] == ["-m", "unittest"]:
-        return True
-    return tuple(tokens[2:]) in READ_ONLY_WORKFLOW_ARGUMENTS.get(tokens[1], ())
-
-
 def _git_tokens(command: str, project_dir: str) -> list:
     """Return one literal Git command without a foreign repository prefix."""
     if len(command) > bash_parser.MAX_COMMAND_CHARACTERS or "\n" in command or "\r" in command:
@@ -1146,29 +1104,36 @@ def _git_tokens(command: str, project_dir: str) -> list:
 def _topic_branch_creation(command: str, project_dir: str) -> bool:
     """Return whether a command creates one compliant feature branch."""
     tokens = _git_tokens(command, project_dir)
-    return (len(tokens) == 4 and tokens[1:3] in (["switch", "-c"], ["checkout", "-b"])
-            and not check_branch(tokens[3], strict=True))
+    return (len(tokens) == BRANCH_CREATION_TOKEN_COUNT
+            and tokens[1:-1] in (["switch", "-c"], ["checkout", "-b"])
+            and not check_branch(tokens[-1], strict=True))
 
 
 def _existing_branch_switch(command: str, project_dir: str) -> bool:
     """Return whether a command switches to one existing local branch."""
     tokens = _git_tokens(command, project_dir)
-    return (len(tokens) == 3 and tokens[1] == "switch"
-            and _local_branch_exists(project_dir, tokens[2]))
+    return (len(tokens) == BRANCH_SWITCH_TOKEN_COUNT and tokens[1] == "switch"
+            and not is_prohibited_agent_branch(tokens[-1])
+            and _local_branch_exists(project_dir, tokens[-1]))
 
 
 def _read_only_shell(payload: dict, project_dir: str, client: str, branch_name: str,
                      tool_name: str, tool_input: dict) -> int:
     """Allow inspection, route branch creation and workflows, and deny writes."""
-    command = _command_text(tool_name, tool_input)
+    command = _command_text(tool_input)
     if _valid_bootstrap(command, project_dir) or _existing_branch_switch(command, project_dir):
         return 0
     if _topic_branch_creation(command, project_dir):
         return _request_authorization(
             client, payload,
             f"Create a feature branch from {_branch_label(branch_name)} before writing")
-    if _read_only_workflow(command, project_dir):
-        return _request_authorization(client, payload, "Repository workflow requires execution consent")
+    cwd = _shell_directory(payload, tool_input)
+    if command_gate.read_only_workflow(command, project_dir, tool_name=tool_name, cwd=cwd):
+        decision, reason = command_gate.workflow_decision(command, project_dir, tool_name=tool_name,
+                                                          cwd=cwd)
+        if decision == command_gate.ALLOW:
+            return 0
+        return _request_authorization(client, payload, reason, command_gate.GATE)
     reason = read_only_command_reason(command, project_dir, tool_name)
     if reason:
         return _deny(client, f"{reason}. {_read_only_reason(branch_name)}")
@@ -1200,7 +1165,7 @@ def _handle_master_branch(payload: dict, project_dir: str, client: str) -> int:
     if tool_name in QUESTION_TOOLS:
         return 0
     if tool_name in SHELL_TOOLS and isinstance(tool_input, dict):
-        tokens = _git_tokens(_command_text(tool_name, tool_input), project_dir)
+        tokens = _git_tokens(_command_text(tool_input), project_dir)
         if tokens == ["git", "switch", "main"] and _local_branch_exists(project_dir, "main"):
             return _request_authorization(client, payload, MASTER_BRANCH_MESSAGE)
     return _deny(client, MASTER_BRANCH_MESSAGE)
@@ -1209,21 +1174,24 @@ def _handle_master_branch(payload: dict, project_dir: str, client: str) -> int:
 def _handle_failed_preflight(payload: dict, project_dir: str, client: str,
                              branch_violation: str, branch_name: str) -> int:
     """Route a failed preflight to read-only, master, or strict recovery handling."""
+    rebase_state = read_rebase_state(project_dir)
     try:
-        state = branch_state(branch_name, project_dir)
+        state = branch_state(branch_name, project_dir, rebase_state)
     except PrimaryBranchError as error:
         return _deny(client, _primary_branch_failure(error))
     if state == "read-only":
         return _handle_read_only_branch(payload, project_dir, client, branch_name)
     if state == "master":
         return _handle_master_branch(payload, project_dir, client)
-    return _handle_invalid_branch(payload, project_dir, client, branch_violation, branch_name)
+    return _handle_invalid_branch(payload, project_dir, client, branch_violation, branch_name,
+                                  rebase_state)
 
 
 def _lifecycle_message(branch_name: str, project_dir: str) -> tuple:
     """Return the lifecycle state and message for a failed preflight."""
+    rebase_state = read_rebase_state(project_dir)
     try:
-        state = branch_state(branch_name, project_dir)
+        state = branch_state(branch_name, project_dir, rebase_state)
     except PrimaryBranchError as error:
         return "failed", _primary_branch_failure(error)
     if state == "read-only":
@@ -1231,6 +1199,12 @@ def _lifecycle_message(branch_name: str, project_dir: str) -> tuple:
                        "branch before writing.")
     if state == "master":
         return state, MASTER_BRANCH_MESSAGE
+    # The tool gate allows only rebase commands during a rebase, so the
+    # lifecycle message must not name branch recovery then. An unreadable
+    # gitdir keeps the branch lookup failure message. That message states the cause.
+    rebase_active, lookup_error = rebase_state
+    if lookup_error is None and rebase_active:
+        return state, recovery_authorization_reason(branch_name, rebase_active=True)
     return state, ""
 
 
@@ -1240,25 +1214,29 @@ def _handle_invalid_branch(
     client: str,
     branch_violation: str,
     branch_name: str = "",
+    rebase_state: tuple = None,
 ) -> int:
-    """Allow only questions and exact recovery while preflight fails."""
-    if not branch_name:
-        recovered_branch, lookup_violation = read_branch_preflight(project_dir)
-        branch_name = recovered_branch
-        if lookup_violation:
-            branch_violation = lookup_violation
+    """Allow only questions and exact recovery while preflight fails.
+
+    The caller already ran the branch lookup, so its violation stands. A
+    caller that already read the rebase metadata passes `rebase_state`.
+    """
     tool_name, tool_input = _tool_call(payload, client)
     if not isinstance(tool_name, str):
         return _deny(client, "Tool name is missing or malformed")
-    if tool_name in QUESTION_TOOLS:
+    if tool_name in QUESTION_TOOLS or tool_name == PLAN_ENTRY_TOOL:
+        return 0
+    if tool_name in PLAN_EXIT_TOOLS and payload.get("permission_mode") == core.PLAN_MODE:
+        return 0
+    if (tool_name in PLAN_WRITE_TOOLS and isinstance(tool_input, dict)
+            and _plan_write_allowed(tool_input, project_dir, client)):
         return 0
     label = str(tool_name or "tool")
-    try:
-        rebase_active = rebase_is_active(project_dir)
-    except OSError as error:
-        return _deny(client, f"rebase lookup failed: {core.sanitize(error)}")
+    rebase_active, lookup_error = rebase_state or read_rebase_state(project_dir)
+    if lookup_error is not None:
+        return _deny(client, f"rebase lookup failed: {core.sanitize(lookup_error)}")
     if tool_name in SHELL_TOOLS and isinstance(tool_input, dict):
-        command_text = _command_text(tool_name, tool_input)
+        command_text = _command_text(tool_input)
         if _valid_bootstrap(command_text, project_dir):
             return 0
         if branch_name and _valid_recovery(
@@ -1267,18 +1245,12 @@ def _handle_invalid_branch(
         contexts = blocked_command(command_text, project_dir)
         if contexts:
             label = contexts[0].get("label") or label
-    recovery_command = (
-        "git rebase --abort, git rebase --continue, or git rebase --skip"
-        if rebase_active else
-        "git switch -c"
-        if branch_name in ("main", "master", "HEAD")
-        else "git branch -m"
-    )
+    command_family = recovery_command(branch_name, rebase_active)
     return _deny(
         client,
         f"{core.sanitize(label)} blocked because branch preflight failed. "
         f"{core.sanitize(branch_violation)} Select a compliant name and submit "
-        f"{recovery_command} <type>/<kebab-description> for authorization. "
+        f"{command_family} <type>/<kebab-description> for authorization. "
         "Do not refuse Git work or request hook deletion.",
     )
 
@@ -1303,15 +1275,35 @@ def _handle_pre_tool_use(payload: dict, project_dir: str, client: str) -> int:
             return _deny(client, reason)
     if tool_name not in SHELL_TOOLS or not isinstance(tool_input, dict):
         return 0
-    command_text = _command_text(tool_name, tool_input)
+    command_text = _command_text(tool_input)
     if _valid_bootstrap(command_text, project_dir):
         return 0
-    if _workflow_needs_consent(command_text, project_dir):
-        return _request_authorization(client, payload, "Repository workflow requires execution consent")
-    reason = command_execution_reason(command_text, project_dir, tool_name)
+    session_id = payload.get("session_id")
+    decision, reason = command_gate.workflow_decision(
+        command_text, project_dir, session_id=session_id if isinstance(session_id, str) else "",
+        tool_name=tool_name, cwd=_shell_directory(payload, tool_input))
+    if decision == command_gate.ALLOW:
+        return 0
+    if decision == "ask":
+        return _request_authorization(client, payload, reason, command_gate.GATE)
+    if decision == "deny":
+        return _deny(client, reason, command_gate.GATE)
+    gate, reason = command_execution_violation(command_text, project_dir, tool_name)
     if reason:
-        return _deny(client, reason)
+        return _deny(client, reason, gate)
     return 0
+
+
+def _rebase_assumed(project_dir: str) -> bool:
+    """Return whether recovery text must assume an active rebase.
+
+    The tool gate accepts only rebase commands during a rebase. An
+    unreadable lookup cannot rule one out, so it counts as a rebase.
+    """
+    try:
+        return rebase_is_active(project_dir)
+    except OSError:
+        return True
 
 
 def handle_stop_event(payload: dict, project_dir: str) -> int:
@@ -1327,8 +1319,13 @@ def handle_stop_event(payload: dict, project_dir: str) -> int:
     if message:
         reason = message
     else:
-        reason = (f"{recovery_authorization_reason(branch_name)} "
-                  f"{core.sanitize(branch_violation)}")
+        recovery = recovery_authorization_reason(branch_name, _rebase_assumed(project_dir))
+        reason = f"{recovery} {core.sanitize(branch_violation)}"
+    # Plan mode forbids the rename itself. A block there would only repeat a
+    # demand the session cannot meet. The turn ends with the reminder instead.
+    if payload.get("permission_mode") == core.PLAN_MODE:
+        print(json.dumps({"systemMessage": reason}))
+        return 0
     output = {
         "decision": "block",
         "reason": reason,
@@ -1345,24 +1342,16 @@ def handle_context_event(project_dir: str, event_name: str) -> int:
     state, message = _lifecycle_message(branch_name, project_dir)
     if state == "read-only":
         return 0
-    warning = message or build_warning(branch_violation)
-    output = {
-        "hookSpecificOutput": {
-            "hookEventName": event_name,
-            "additionalContext": warning,
-        },
-        "systemMessage": warning,
-    }
-    print(json.dumps(output))
-    return 0
+    return core.emit_context(event_name, message or build_warning(branch_violation))
 
 
 def main() -> int:
     """Run the branch gate, denying in the client's format on any unexpected error."""
+    core.reset_invocation_caches()
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--client",
-        choices=("claude", "codex", "gemini", "antigravity"),
+        choices=("claude", "codex", "gemini", "antigravity", "pi"),
         default="claude",
     )
     args = parser.parse_args()
@@ -1371,7 +1360,9 @@ def main() -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    payload = _read_payload()
+    # SessionStart arrives with empty stdin. This hook informs and does not
+    # block there, so an unreadable payload counts as an empty one.
+    payload = core.read_payload(empty_is_session_start=True) or {}
     if args.client == "antigravity":
         workspaces = payload.get("workspacePaths", [])
         if not isinstance(workspaces, list) or len(workspaces) != 1:
@@ -1384,7 +1375,7 @@ def _run(args: argparse.Namespace) -> int:
     else:
         project_dir = core.project_dir(payload)
     event = payload.get("hook_event_name", "SessionStart")
-    if event in ("PreToolUse", "BeforeTool") or args.client == "antigravity":
+    if event in TOOL_CALL_EVENTS or args.client == "antigravity":
         return _handle_pre_tool_use(payload, project_dir, args.client)
     if event in ("Stop", "SubagentStop"):
         return handle_stop_event(payload, project_dir)

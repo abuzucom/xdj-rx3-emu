@@ -20,7 +20,7 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(event.key, ControlKey.PLAY.value)
         self.assertEqual(event.op, ButtonOp.PRESS)
 
-    def test_default_profile_releases_button_on_zero_velocity(self) -> None:
+    def test_zero_velocity_releases_button(self) -> None:
         event = DEFAULT_PROFILE.map_note(36, midi_channel=0, velocity=0)
         self.assertIsNotNone(event)
         assert event is not None
@@ -40,7 +40,7 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(event.key, ControlKey.BROWSE.value)
         self.assertEqual(event.delta, 6)
 
-    def test_default_profile_maps_pitch_bend_to_jog(self) -> None:
+    def test_pitch_bend_maps_to_jog(self) -> None:
         event = DEFAULT_PROFILE.map_pitch_bend(0x2005, midi_channel=0)
         self.assertIsNotNone(event)
         assert event is not None
@@ -55,7 +55,7 @@ class ProfileTest(unittest.TestCase):
         assert event is not None
         self.assertEqual(event.key, ControlKey.LOAD.value)
 
-    def test_load_custom_profile_rejects_unknown_key(self) -> None:
+    def test_custom_profile_rejects_unknown_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bad.json"
             path.write_text('{"buttons": {"1": {"key": "BOGUS"}}}')

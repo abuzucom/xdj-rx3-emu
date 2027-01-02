@@ -108,7 +108,7 @@ See `docs/development.md` for commands, `CONTRIBUTING.md` for conventions, and
 agent policy checks, the foucault security review, and the euler quality review.
 
 Handoffs use `plan/HANDOFF.md.example`. Inspect a handoff only after an
-active-user request. Do not run Git commands before consent. After consent,
+active human request. Do not run Git commands before consent. After consent,
 read Git state through `scripts/read_git_state.py`.
 
 ## Roadmap

@@ -4,6 +4,7 @@ import io
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -17,6 +18,8 @@ import trusted_gh
 
 PROXY_SECRET = "http://user:proxy-secret@proxy.example.test:8080"
 STDERR_SECRET = "stderr-secret-value"
+GH_AUTH_REQUIRED_EXIT_CODE = 4
+UNCLASSIFIED_EXIT_CODE = 7
 
 
 def completed(returncode: int, stderr: str) -> subprocess.CompletedProcess:
@@ -38,19 +41,14 @@ class FailureClassificationTest(unittest.TestCase):
             kwargs["runner"] = runner
             return real_run_gh(repo_root, arguments, **kwargs)
 
-        with patch.object(
-            trusted_gh, "_safe_directory", return_value=REPOSITORY_ROOT
-        ):
-            with patch.object(trusted_gh, "resolve_gh", return_value=sys.executable):
-                with patch.object(trusted_gh, "run_gh", side_effect=run_gh):
-                    with self.assertRaises(
-                        trusted_gh.GitHubAccessError
-                    ) as context:
-                        trusted_gh.authenticated_account(REPOSITORY_ROOT)
+        with patch.object(trusted_gh, "resolve_gh", return_value=sys.executable):
+            with patch.object(trusted_gh, "run_gh", side_effect=run_gh):
+                with self.assertRaises(trusted_gh.GitHubAccessError) as context:
+                    trusted_gh.authenticated_account(Path(tempfile.gettempdir()))
         return context.exception
 
-    def test_auth_required_exit_code_is_authentication(self):
-        error = self.classify(completed(4, "To get started with GitHub CLI"))
+    def test_auth_exit_code_classified(self):
+        error = self.classify(completed(GH_AUTH_REQUIRED_EXIT_CODE, "To get started with GitHub CLI"))
         self.assertEqual(error.category, "authentication")
 
     def test_http_401_is_authentication(self):
@@ -69,7 +67,7 @@ class FailureClassificationTest(unittest.TestCase):
         self.assertEqual(error.returncode, 1)
         self.assertNotIn(STDERR_SECRET, str(error))
 
-    def test_access_error_remains_an_os_error(self):
+    def test_access_error_stays_os_error(self):
         self.assertTrue(issubclass(trusted_gh.GitHubAccessError, OSError))
 
 
@@ -87,7 +85,7 @@ class FailureMessageTest(unittest.TestCase):
         self.assertEqual(result, 1)
         return output.getvalue()
 
-    def test_network_message_names_variables_not_values(self):
+    def test_network_message_hides_values(self):
         message = self.message_for(trusted_gh.GitHubAccessError("network", 1))
         self.assertIn("could not reach GitHub", message)
         self.assertIn("HTTPS_PROXY", message)
@@ -95,11 +93,13 @@ class FailureMessageTest(unittest.TestCase):
         self.assertNotIn("no authenticated account", message)
 
     def test_authentication_message_is_specific(self):
-        message = self.message_for(trusted_gh.GitHubAccessError("authentication", 4))
+        error = trusted_gh.GitHubAccessError("authentication", GH_AUTH_REQUIRED_EXIT_CODE)
+        message = self.message_for(error)
         self.assertIn("no authenticated account", message)
 
     def test_unclassified_message_disclaims_authentication(self):
-        message = self.message_for(trusted_gh.GitHubAccessError("unclassified", 7))
+        error = trusted_gh.GitHubAccessError("unclassified", UNCLASSIFIED_EXIT_CODE)
+        message = self.message_for(error)
         self.assertIn("exit 7", message)
         self.assertIn("does not prove missing authentication", message)
 

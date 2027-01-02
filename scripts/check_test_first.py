@@ -6,14 +6,21 @@ import subprocess
 import sys
 
 
-REVISION = re.compile(r"\A[0-9a-fA-F]{7,40}\Z")
+MIN_REVISION_LENGTH = 7
+# A SHA-256 repository names a commit with 64 hexadecimal characters. A
+# SHA-1 repository uses 40.
+MAX_REVISION_LENGTH = 64
+REVISION = re.compile(
+    rf"\A[0-9a-fA-F]{{{MIN_REVISION_LENGTH},{MAX_REVISION_LENGTH}}}\Z")
 EXECUTABLE = re.compile(r"(?:^scripts/.*\.py$|^hooks/.*\.py$|^\.github/workflows/.*\.yml$)")
 
 
 def _revision(value: str) -> str:
     """Validate one immutable Git revision argument."""
     if not REVISION.fullmatch(value):
-        raise ValueError("revision must contain 7 to 40 hexadecimal characters")
+        raise ValueError(
+            f"revision must contain {MIN_REVISION_LENGTH} to {MAX_REVISION_LENGTH} "
+            "hexadecimal characters")
     return value
 
 

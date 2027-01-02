@@ -67,7 +67,7 @@ class _BlockingConnectionSocket:
 class FrameStreamDecoderTest(unittest.TestCase):
     """Exercise stream decoding across arbitrary TCP segment boundaries."""
 
-    def test_retains_partial_frame_and_decodes_concatenated_frames(self) -> None:
+    def test_decodes_partial_and_concatenated_frames(self) -> None:
         decoder = FrameStreamDecoder()
         first_frame = encode_frame(0x01, b"bridge connected")
         second_frame = encode_frame(0x10, struct.pack("<HH", 4, 2))
@@ -88,7 +88,7 @@ class FrameStreamDecoderTest(unittest.TestCase):
 class BridgeScreenIntegrationTest(unittest.TestCase):
     """Exercise inbound screen rendering with outbound MIDI on one connection."""
 
-    def test_receives_screen_tiles_and_forwards_midi_event(self) -> None:
+    def test_receives_tiles_and_forwards_midi(self) -> None:
         port_holder: list[int] = []
         received_events: list[tuple[int, bytes]] = []
         server_errors: list[Exception] = []
@@ -189,7 +189,7 @@ class BridgeScreenIntegrationTest(unittest.TestCase):
 class ScreenFrameBufferTest(unittest.TestCase):
     """Exercise screen dimensions, tile assembly, and malformed input checks."""
 
-    def test_assembles_rgba_tiles_and_coalesces_replacements(self) -> None:
+    def test_assembles_tiles_and_coalesces_replacements(self) -> None:
         screen = ScreenFrameBuffer()
         screen.apply_frame(0x10, struct.pack("<HH", 4, 2))
         first_pixels = bytes((1, 2, 3, 255, 4, 5, 6, 255))
@@ -221,7 +221,7 @@ class ScreenFrameBufferTest(unittest.TestCase):
         self.assertEqual(snapshot, pixels)
         self.assertEqual(screen.take_updates()[2:], (False, ()))
 
-    def test_rejects_tiles_before_dimensions_and_out_of_bounds_tiles(self) -> None:
+    def test_rejects_early_and_outside_tiles(self) -> None:
         screen = ScreenFrameBuffer()
         tile = struct.pack("<HHHH", 0, 0, 1, 1) + bytes(4)
         with self.assertRaisesRegex(ValueError, "must arrive before"):
@@ -232,7 +232,7 @@ class ScreenFrameBufferTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exceeds"):
             screen.apply_frame(0x11, outside_tile)
 
-    def test_rejects_tile_payload_with_wrong_pixel_count(self) -> None:
+    def test_rejects_tile_pixel_count_mismatch(self) -> None:
         screen = ScreenFrameBuffer()
         screen.apply_frame(0x10, struct.pack("<HH", 2, 2))
         malformed_tile = struct.pack("<HHHH", 0, 0, 1, 1) + bytes(3)
@@ -244,7 +244,7 @@ class ScreenFrameBufferTest(unittest.TestCase):
 class ControllerArgumentsTest(unittest.TestCase):
     """Keep direct Python CLI launches headless unless requested."""
 
-    def test_visual_mode_is_opt_in_for_direct_cli(self) -> None:
+    def test_direct_cli_visual_mode_optional(self) -> None:
         default_options = parse_controller_arguments([])
         visual_options = parse_controller_arguments(["--view"])
         headless_options = parse_controller_arguments(["--view", "--headless"])
@@ -264,13 +264,13 @@ class ViewerImageDataTest(unittest.TestCase):
 
         self.assertEqual(ppm, b"P6\n2 1\n255\n" + bytes((1, 2, 3, 4, 5, 6)))
 
-    def test_scaled_dimensions_round_up_to_keep_screen_visible(self) -> None:
+    def test_scaled_dimensions_round_up(self) -> None:
         width = ScreenViewer._scaled_dimension(1280, Fraction(3, 4))
         height = ScreenViewer._scaled_dimension(800, Fraction(3, 4))
 
         self.assertEqual((width, height), (960, 600))
 
-    def test_display_scale_keeps_screen_inside_small_canvas(self) -> None:
+    def test_scaled_screen_fits_small_canvas(self) -> None:
         scale = calculate_display_scale(318, 178, 1280, 800)
         width = ScreenViewer._scaled_dimension(1280, scale)
         height = ScreenViewer._scaled_dimension(800, scale)
