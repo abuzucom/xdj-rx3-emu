@@ -107,6 +107,11 @@ Handoffs use `plan/HANDOFF.md.example`. Inspect a handoff only after an
 active human request. Do not run Git commands before consent. After consent,
 read Git state through `scripts/read_git_state.py`.
 
+## Roadmap
+
+The roadmap lives in GitHub issues. The [task index](https://github.com/abuzucom/xdj-rx3-emu/issues/27) shows
+which tasks can start now.
+
 ## Licence
 
 This repository carries a split license.

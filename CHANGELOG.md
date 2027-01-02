@@ -8,6 +8,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [0.10.0] (2027-01-01)
 
+### Added
+
+- Add a Roadmap section to the README. It links the task index in the GitHub
+  issues.
+
 ### Changed
 
 - Adopt `abuzucom/agents` v2.92.0. The set covers the policy, its copies,
