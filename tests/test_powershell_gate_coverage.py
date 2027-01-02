@@ -19,18 +19,18 @@ class PowerShellPayloadCoverageTest(unittest.TestCase):
     """Reach strict decode and shell interpreter classification branches."""
 
     def test_non_unc_path_skips_filesystem(self) -> None:
-        self.assertFalse(_gate_core._is_windows_unc_path("ordinary.txt"))
+        self.assertFalse(_gate_core.is_unc_path("ordinary.txt"))
 
     def test_extended_unc_path_is_unc(self) -> None:
         self.assertTrue(
-            _gate_core._is_windows_unc_path(
+            _gate_core.is_unc_path(
                 r"\\?\UNC\server\share\screen.bin"
             )
         )
 
     def test_extended_drive_path_not_unc(self) -> None:
         self.assertFalse(
-            _gate_core._is_windows_unc_path(r"\\?\C:\screen.bin")
+            _gate_core.is_unc_path(r"\\?\C:\screen.bin")
         )
 
     def test_decode_handles_utf16le_and_malformed(self) -> None:

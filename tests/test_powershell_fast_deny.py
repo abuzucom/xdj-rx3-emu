@@ -30,11 +30,15 @@ class UncInfrastructurePathTest(unittest.TestCase):
     """Use lexical path checks for remote shares."""
 
     def test_unc_target_skips_path_resolution(self) -> None:
-        with patch.object(
-            _gate_core.os.path,
-            "realpath",
-            side_effect=AssertionError("UNC writes must not resolve network shares"),
-        ):
+        # The gate resolves the local command directory. Only the share stays unresolved.
+        resolve_local_path = _gate_core.os.path.realpath
+
+        def reject_network_path(path: str, **options: bool) -> str:
+            if _gate_core.is_unc_path(str(path)):
+                raise AssertionError("UNC writes must not resolve network shares")
+            return resolve_local_path(path, **options)
+
+        with patch.object(_gate_core.os.path, "realpath", side_effect=reject_network_path):
             protected = _gate_core._protected_path(
                 r"\\server\share\ordinary.txt", r"C:\repo"
             )

@@ -23,6 +23,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and havel reviews run on a label.
 - Skip the new `abuzucom/agents` scripts in Ruff. Install the viewer
   packages in the test jobs of `sync-check.yml` again.
+- Update the PowerShell gate tests for the renamed path function and the
+  local directory lookup.
 
 ## [0.9.0] (2026-10-08)
 
